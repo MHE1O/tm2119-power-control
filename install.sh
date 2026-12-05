@@ -20,6 +20,18 @@ USER_HOME="$(getent passwd "$DESKTOP_USER" | cut -d: -f6)"
 USER_UID="$(id -u "$DESKTOP_USER")"
 STATE_DIR=/var/lib/tm2119-power
 PROFILES=(tm2119-eco tm2119-balanced tm2119-balanced-battery tm2119-performance)
+SELECTED_PROFILE=tm2119-balanced
+CURRENT_PROFILE=
+if command -v powerprofilesctl >/dev/null 2>&1; then
+    CURRENT_PROFILE="$(powerprofilesctl get 2>/dev/null || true)"
+elif command -v busctl >/dev/null 2>&1; then
+    CURRENT_PROFILE="$(busctl get-property net.hadess.PowerProfiles \
+        /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile 2>/dev/null || true)"
+fi
+case "$CURRENT_PROFILE" in
+    *power-saver*) SELECTED_PROFILE=tm2119-eco ;;
+    *performance*) SELECTED_PROFILE=tm2119-performance ;;
+esac
 
 # Never write the boost sysfs files. Boost must already be disabled by the
 # owner: enabling it causes excess heat and can prevent booting on battery.
@@ -90,7 +102,7 @@ done
 install -m 0644 "$ROOT/tuned/ppd.conf" /etc/tuned/ppd.conf
 install -m 0755 "$ROOT/power/tm2119_hotkeyd.py" /usr/local/libexec/tm2119-hotkeyd
 install -m 0644 "$ROOT/systemd/tm2119-hotkeyd.service" /etc/systemd/system/tm2119-hotkeyd.service
-printf 'tm2119-balanced\n' > /etc/tuned/active_profile
+printf '%s\n' "$SELECTED_PROFILE" > /etc/tuned/active_profile
 printf 'manual\n' > /etc/tuned/profile_mode
 printf 'balanced\n' > /etc/tuned/ppd_base_profile
 
@@ -104,7 +116,7 @@ systemctl unmask --runtime tuned.service tuned-ppd.service
 systemctl daemon-reload
 systemctl enable tuned.service tuned-ppd.service tm2119-hotkeyd.service
 systemctl restart tuned.service
-tuned-adm profile tm2119-balanced
+tuned-adm profile "$SELECTED_PROFILE"
 check_boost
 systemctl restart tuned-ppd.service
 systemctl restart tm2119-hotkeyd.service

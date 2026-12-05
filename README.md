@@ -45,7 +45,7 @@ The installer:
 1. Verifies the TM2119/XMCC2119 board and requires global and per-policy boost to read `0`.
 2. Masks TuneD services before package installation so a distribution cannot auto-start a stock boost-managing profile.
 3. Installs `tuned` and `tuned-ppd`, then installs only the four custom profiles and their PPD mappings.
-4. Preselects `tm2119-balanced` before starting TuneD.
+4. Preserves the current desktop power profile when available, defaulting to `tm2119-balanced` on a fresh installation.
 5. Disables the old TM2119 synchronization services and removes their boot-time `acpi_call` configuration and PPD overrides.
 6. Verifies read-only firmware access, enables TuneD, tuned-ppd, and the Fn+K monitor, then checks boost again.
 7. Installs and enables the native GNOME Shell OSD extension for the logged-in desktop user and compares its loaded version with the installed version.

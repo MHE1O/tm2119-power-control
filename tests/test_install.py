@@ -52,6 +52,13 @@ class InstallerSafetyTests(unittest.TestCase):
         self.assertIn("install-power-osd.sh", install)
         self.assertNotRegex(install, r">[^\n]*(?:cpufreq|boost)")
 
+    def test_installer_preserves_the_current_desktop_profile(self):
+        install = (ROOT / "install.sh").read_text()
+        self.assertIn("powerprofilesctl get", install)
+        self.assertIn('tuned-adm profile "$SELECTED_PROFILE"', install)
+        self.assertIn('printf \'%s\\n\' "$SELECTED_PROFILE" > /etc/tuned/active_profile', install)
+        self.assertNotIn("printf 'tm2119-balanced\\n' > /etc/tuned/active_profile", install)
+
     def test_installer_does_not_build_or_patch_legacy_components(self):
         install = (ROOT / "install.sh").read_text()
         for command in (
