@@ -54,6 +54,11 @@ class HotkeyMonitorTests(unittest.TestCase):
         self.assertIn("Requires=tuned-ppd.service", service)
         self.assertNotRegex(source, r">[^\n]*(?:boost|platform_profile)")
 
+    def test_service_sandbox_preserves_gnome_session_bus_access(self):
+        service = (ROOT / "systemd/tm2119-hotkeyd.service").read_text()
+        self.assertIn("ProtectHome=read-only", service)
+        self.assertNotRegex(service, r"(?m)^ProtectHome=true$")
+
 
 if __name__ == "__main__":
     unittest.main()
