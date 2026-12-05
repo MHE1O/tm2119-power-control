@@ -23,7 +23,10 @@ const PROFILES = {
 export default class Tm2119PowerOsdExtension extends Extension {
   enable() {
     this._exported = Gio.DBusExportedObject.wrapJSObject(INTERFACE_XML, {
-      ShowProfile: (profile, _source) => this._showProfile(profile),
+      ShowProfile: (profile, source) => {
+        console.log(`tm2119-power-osd: received ${profile} from ${source}`);
+        this._showProfile(profile);
+      },
     });
     this._exported.export(Gio.DBus.session, OBJECT_PATH);
   }
@@ -35,12 +38,11 @@ export default class Tm2119PowerOsdExtension extends Extension {
 
     const [title, iconName] = info;
     const icon = new Gio.ThemedIcon({name: iconName});
-    const monitor = Main.layoutManager.primaryIndex;
     const osdWindowManager = Main.osdWindowManager;
-    if (typeof osdWindowManager.showOne === 'function')
-      osdWindowManager.showOne(monitor, icon, title, null);
+    if (typeof osdWindowManager.showAll === 'function')
+      osdWindowManager.showAll(icon, title, null);
     else
-      osdWindowManager.show(monitor, icon, title, null);
+      osdWindowManager.show(Main.layoutManager.primaryIndex, icon, title, null);
   }
 
   disable() {

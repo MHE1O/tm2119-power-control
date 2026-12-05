@@ -64,6 +64,15 @@ class InstallerSafetyTests(unittest.TestCase):
         ):
             self.assertNotIn(command, install)
 
+    def test_osd_uses_current_shell_api_and_detects_stale_code(self):
+        extension = (ROOT / "gnome-extension/xiaomi-power-osd@mhe10/extension.js").read_text()
+        installer = (ROOT / "scripts/install-power-osd.sh").read_text()
+        self.assertIn("osdWindowManager.showAll(icon, title, null)", extension)
+        self.assertNotIn("showOne", extension)
+        self.assertIn("expected_version", installer)
+        self.assertIn("loaded_version", installer)
+        self.assertIn("cached version", installer)
+
     def test_uninstaller_preserves_backups_and_safe_configuration(self):
         uninstall = (ROOT / "uninstall.sh").read_text()
         self.assertNotIn("rm -rf", uninstall)

@@ -66,6 +66,7 @@ class HotkeyMonitor:
                     command, env=env, preexec_fn=demote, check=True, timeout=4,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
+                print(f"OSD call succeeded for uid {uid}: {profile}", flush=True)
             except (OSError, subprocess.SubprocessError) as error:
                 print(f"Could not display OSD for uid {uid}: {error}", file=sys.stderr, flush=True)
 

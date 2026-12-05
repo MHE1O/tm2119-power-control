@@ -3,6 +3,6 @@
   "name": "TM2119 Power Profile OSD",
   "description": "Shows TM2119 Fn+K and power-profile changes in GNOME Shell's native OSD",
   "shell-version": ["45", "46", "47", "48", "49", "50"],
-  "version": 2,
+  "version": 4,
   "session-modes": ["user"]
 }

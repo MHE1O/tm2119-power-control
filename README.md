@@ -18,7 +18,7 @@ Update-resistant CPU power profiles and Fn+K monitoring for the **Xiaomi Book Pr
 - Includes a native GNOME Shell OSD for Fn+K profile changes.
 - Uses stock kernel interfaces and distribution packages; no kernel module, compiled ACPI table, patched daemon, or graphics-driver replacement is required.
 
-This controls CPU policy only. It does not set Xiaomi EC power limits or claim Windows-equivalent turbo behavior. Performance remains capped because boost is deliberately off.
+The daemon writes CPU policy only; it never writes Xiaomi EC/SMU power limits. Physical Fn+K is different: the laptop firmware handles that key itself and applies its own profile-specific power table, as documented below. Windows-equivalent peak performance is not claimed because CPU boost is deliberately off.
 
 ## Why this survives updates
 
@@ -48,7 +48,9 @@ The installer:
 4. Preselects `tm2119-balanced` before starting TuneD.
 5. Disables the old TM2119 synchronization services and removes their boot-time `acpi_call` configuration and PPD overrides.
 6. Verifies read-only firmware access, enables TuneD, tuned-ppd, and the Fn+K monitor, then checks boost again.
-7. Installs and enables the native GNOME Shell OSD extension for the logged-in desktop user.
+7. Installs and enables the native GNOME Shell OSD extension for the logged-in desktop user and compares its loaded version with the installed version.
+
+GNOME 50 can keep an older extension cached for the entire login session. If the installer reports a cached version, **log out and back in once**; disabling and re-enabling the extension does not replace that cached code. The corrected OSD uses `osdWindowManager.showAll()` on current GNOME versions and the older `show()` API where required.
 
 Configuration backups are written to `/var/lib/tm2119-power/tuned-migration-<timestamp>`. Existing RADV backups and other migration backups are preserved.
 
@@ -92,6 +94,22 @@ The monitor opens `/dev/mem` with `O_RDONLY` and reads only the model-specific S
 
 This is one-way **Fn+K → GNOME** synchronization. Selecting a profile in GNOME changes CPU policy but does not write the Xiaomi EC power table. The incompatible generic ACPI `platform_profile` mapping remains disabled.
 
+### Firmware TDP behavior
+
+The DSDT's physical Fn+K handler (`_Q24`) calls `HPTC(STNM)` after the firmware key event. `HPTC` selects a power table from the adapter, battery, and platform state and submits its STAPM, slow PPT, fast PPT, temperature, and current limits through the firmware's existing `ALIB` interface. Thus **Fn+K changes firmware power limits independently of the Linux monitor**; the monitor neither performs nor blocks that firmware operation.
+
+On the test laptop, the read-only EC selectors were `PTID=0`, `SSAC=3`, `SSDC=3`, with a 65 W adapter and a full battery. That selects the `HDC3` branch, whose encoded power requests are:
+
+| Fn+K mode | STAPM / sustained | Slow PPT | Fast PPT |
+| --- | ---: | ---: | ---: |
+| Power Saver / Eco | 10 W | 10 W | 30 W |
+| Balanced | 28 W | 28 W | 45 W |
+| Performance / Turbo | 30 W | 30 W | 50 W |
+
+These are the firmware's encoded requests for that specific branch, not universal values for every adapter or battery state. Other DSDT branches contain different limits. They also do not re-enable CPU boost: the owner's boost-off setting still caps peak CPU behavior.
+
+The table selection and values were verified from the live EC selectors and decompiled firmware. Independent SMU PM-table readback was unavailable because the stock kernel's strict `/dev/mem` policy blocked RyzenAdj. This project does not weaken that policy with `iomem=relaxed` or install a custom kernel driver merely to obtain telemetry.
+
 ## Graphics driver
 
 The distribution RADV driver is used unchanged. This installer does not download, patch, replace, or repair Mesa. The legacy ACPI, PPD, WMI, and Mesa sources remaining in the repository are historical and are not used by `install.sh`.
@@ -112,9 +130,9 @@ sudo systemctl enable --now tuned.service tuned-ppd.service tm2119-hotkeyd.servi
 
 ## Verified behavior on the test laptop
 
-All four TuneD profiles were applied individually. Each selected the expected governor and EPP on every CPU policy, while global and per-policy boost remained `0`. Power Saver, Balanced, and Performance were also switched through the power-profiles D-Bus API and reported the correct active profile. Physical Fn+K switching was confirmed by the laptop owner, and the monitor's OSD calls completed without errors. `tuned-adm verify` passed for the final Balanced configuration.
+All four TuneD profiles were applied individually. Each selected the expected governor and EPP on every CPU policy, while global and per-policy boost remained `0`. Power Saver, Balanced, and Performance were also switched through the power-profiles D-Bus API and reported the correct active profile. Physical Fn+K transitions were recorded in the monitor journal, and direct root-to-session OSD D-Bus calls completed successfully. `tuned-adm verify` passed for the final Balanced configuration.
 
-These checks do not establish firmware power-limit equivalence, battery runtime, or a specific temperature under every workload.
+Visible OSD verification requires the corrected extension version to be loaded as described above; a successful D-Bus call alone is not treated as proof that GNOME displayed it. These checks also do not establish independent SMU power-limit readback, battery runtime, or a specific temperature under every workload.
 
 ## License
 
