@@ -1,126 +1,121 @@
 # TM2119 Power Control
 
-Native Linux power-profile control for the **Xiaomi Book Pro 14 2022 (TM2119 / XMCC2119)** with a Ryzen 6000 Rembrandt APU.
+Update-resistant CPU power profiles and Fn+K monitoring for the **Xiaomi Book Pro 14 2022 (TM2119 / XMCC2119)** with a Ryzen 6000 Rembrandt APU. The current implementation uses distribution **TuneD + tuned-ppd** packages, four small profile files, and a read-only firmware-state monitor.
 
-It connects Xiaomi's firmware profile table to GNOME: **Fn+K**, GNOME Quick Settings, hardware power limits, CPU energy-performance preference, and a native GNOME Shell OSD stay synchronized in both directions.
+> ## NEVER enable CPU boost
+>
+> **Do not write `1` to any `cpufreq/boost` file. Do not add `boost=1` or `no_turbo=0` to a TuneD profile. Do not select or inherit stock TuneD profiles that manage boost.**
+>
+> Boost is intentionally disabled by the laptop owner to reduce everyday heat. Enabling it can also make this laptop fail to boot on battery. The custom profiles therefore leave boost completely unmanaged; they only set the CPU governor and energy-performance preference (EPP). The installer refuses to run if boost is enabled and checks that it remains `0`.
 
-> **Model-specific software:** use only on TM2119 / XMCC2119. The ACPI methods and profile values are not generic Xiaomi laptop controls.
+## What this now does
 
-## Features
+- **Power Saver:** `powersave` governor, `power` EPP.
+- **Balanced on AC:** `powersave` governor, `balance_performance` EPP.
+- **Balanced on battery:** `powersave` governor, `balance_power` EPP.
+- **Performance:** `powersave` governor, `performance` EPP, **without CPU boost**.
+- Integrates with GNOME through the standard power-profiles D-Bus API provided by `tuned-ppd`.
+- Includes a native GNOME Shell OSD for Fn+K profile changes.
+- Uses stock kernel interfaces and distribution packages; no kernel module, compiled ACPI table, patched daemon, or graphics-driver replacement is required.
 
-- **Eco / Power Saver:** 20 W slow PPT, 35 W fast PPT, `power` EPP.
-- **Balanced:** 48 W slow PPT, 60 W fast PPT, `balance_performance` EPP.
-- **Turbo / Performance:** 54 W slow PPT, 65 W fast PPT, `performance` EPP.
-- Fn+K cycling through Xiaomi WMI event `0x16`, with EC state polling as fallback.
-- Two-way synchronization with `power-profiles-daemon` and GNOME Quick Settings.
-- Native GNOME Shell OSD on GNOME **45, 46, 47, 48, 49, and 50**—no notification daemon required.
-- Automatic dependencies, patched PPD build, `acpi_call` setup, CLI, systemd service, and user extension installation.
-- A minimal, source-verified Mesa RADV correction for Rembrandt systems whose empty second shader array incorrectly restricts pixel shaders to two of six CUs.
-- Arch Linux, Fedora / Nobara, and Ubuntu / Debian package-manager support.
+This controls CPU policy only. It does not set Xiaomi EC power limits or claim Windows-equivalent turbo behavior. Performance remains capped because boost is deliberately off.
+
+## Why this survives updates
+
+The active configuration has no inheritance from stock TuneD profiles. In particular, the stock `balanced` and `powersave` profiles are not used because they contain boost directives and may also manage ACPI platform profiles. Kernel updates require no module rebuild, Mesa updates require no driver repair, and TuneD package updates do not require adapting a patched executable.
+
+Do not add another power manager such as PPD, TLP, auto-cpufreq, or system76-power alongside this setup. `power-profiles-daemon` conflicts with `tuned-ppd`; the Fedora/Nobara installer allows the package manager to remove PPD.
 
 ## Installation
 
-Run from a logged-in GNOME desktop session. The installer requests root privileges with `sudo` when necessary.
+**Supported by this installer:** Fedora/Nobara (`dnf`), Arch (`pacman`), and Ubuntu/Debian (`apt`). The current configuration has been tested on Nobara with TuneD 2.28.0; other distributions must provide both `tuned` and `tuned-ppd`.
 
-**Arch Linux**
+CPU boost must already be disabled. The installer never disables or enables it for you.
 
-```sh
-git clone https://github.com/MHE1O/tm2119-power-control.git && cd tm2119-power-control && ./install.sh
-```
-
-**Fedora / Nobara**
+Run from a logged-in GNOME session:
 
 ```sh
-git clone https://github.com/MHE1O/tm2119-power-control.git && cd tm2119-power-control && ./install.sh
-```
-
-**Ubuntu / Debian**
-
-```sh
-git clone https://github.com/MHE1O/tm2119-power-control.git && cd tm2119-power-control && ./install.sh
+git clone https://github.com/MHE1O/tm2119-power-control.git
+cd tm2119-power-control
+./install.sh
 ```
 
 The installer:
 
-1. Installs ACPI, Python, PPD, compiler, and current-kernel header dependencies.
-2. Compiles `tm2119-runtime.dsl` with `iasl` and installs the resulting AML.
-3. Builds the pinned, TM2119-patched `power-profiles-daemon` and installs its systemd override.
-4. Downloads checksum-verified Mesa 26.2.6, applies only the Rembrandt empty-shader-array correction, and builds RADV without the other graphics drivers.
-5. Installs `tm2119-cu-fix`, backs up the distribution RADV library, and atomically installs the corrected driver at the distribution path so Steam and pressure-vessel use it without environment overrides.
-6. Uses an existing `acpi_call` module or builds the bundled GPL source against the running kernel.
-7. Installs and enables the root synchronization service, `/usr/local/bin/tm2119-power-profile`, and a service hook that reapplies the RADV correction after distribution Mesa updates.
-8. Installs and enables the OSD extension for `$SUDO_USER` (or the user reported by `logname`).
+1. Verifies the TM2119/XMCC2119 board and requires global and per-policy boost to read `0`.
+2. Masks TuneD services before package installation so a distribution cannot auto-start a stock boost-managing profile.
+3. Installs `tuned` and `tuned-ppd`, then installs only the four custom profiles and their PPD mappings.
+4. Preselects `tm2119-balanced` before starting TuneD.
+5. Disables the old TM2119 synchronization services and removes their boot-time `acpi_call` configuration and PPD overrides.
+6. Verifies read-only firmware access, enables TuneD, tuned-ppd, and the Fn+K monitor, then checks boost again.
+7. Installs and enables the native GNOME Shell OSD extension for the logged-in desktop user.
 
-An internet connection is required for package installation and the pinned PPD and Mesa source downloads. Secure Boot may require signing the locally built `acpi_call` module; use your distribution's module-signing process if unsigned module loading is blocked.
-
-Restart games and other running Vulkan applications after installation. No custom Vulkan ICD, `VK_ICD_FILENAMES`, login-cycle, or desktop environment change is required.
-
-After a kernel update, rerun `./install.sh` if `acpi_call` is unavailable for the new kernel. To build the RADV correction without installing it, run `scripts/build-install-radv-rembrandt.sh --build-only`; `DESTDIR=/path/to/stage` stages an installation without root privileges.
+Configuration backups are written to `/var/lib/tm2119-power/tuned-migration-<timestamp>`. Existing RADV backups and other migration backups are preserved.
 
 ## Usage
 
-Use **Fn+K**, GNOME Quick Settings, or:
+Use GNOME Quick Settings, or select a TuneD profile directly:
 
 ```sh
-tm2119-power-profile status
-tm2119-power-profile set power-saver
-tm2119-power-profile set balanced
-tm2119-power-profile set performance
-tm2119-power-profile cycle
-tm2119-power-profile osd balanced
+sudo tuned-adm profile tm2119-eco
+sudo tuned-adm profile tm2119-balanced
+sudo tuned-adm profile tm2119-balanced-battery
+sudo tuned-adm profile tm2119-performance
 ```
 
-Check service health with:
+For normal desktop use, GNOME Quick Settings is preferred because tuned-ppd also handles the battery-aware Balanced mapping. Check the result with:
 
 ```sh
-systemctl status tm2119-power-profile.service
-journalctl -u tm2119-power-profile.service
+tuned-adm active
+tuned-adm verify
+busctl get-property net.hadess.PowerProfiles \
+    /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile
+cat /sys/devices/system/cpu/cpufreq/boost
 ```
 
-### Rembrandt CU diagnostic and rollback
+The last command must print `0`. Service health:
 
 ```sh
-tm2119-cu-fix check       # 0 = healthy/unaffected, 1 = affected driver is unpatched
-sudo tm2119-cu-fix fix    # back up stock RADV and install the correction
-sudo tm2119-cu-fix restore # roll back to the latest backed-up stock RADV
+systemctl status tuned.service tuned-ppd.service tm2119-hotkeyd.service
+journalctl -u tuned.service -u tuned-ppd.service -u tm2119-hotkeyd.service
 ```
 
-The checker reads the RADV topology reported by `vulkaninfo` and looks for AMD `0x1002:0x1681`, two shader arrays per SE, and an empty `SE0/SA1`. It detects `/usr/lib64/libvulkan_radeon.so` on Fedora/RHEL, `/usr/lib/libvulkan_radeon.so` on Arch, and `/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so` on Ubuntu/Debian. Stock backups live in `/var/lib/tm2119-power/backup/`; a distro update is backed up before the patched payload is reapplied. `tm2119-power-profile.service` runs the repair automatically whenever the service starts.
+## Fn+K native monitor
 
-## Uninstallation
+The TM2119 firmware changes its **STNM** mode byte on Fn+K, although the tested WMI input path did not emit a usable key event. `tm2119-hotkeyd` reads that existing firmware byte directly and maps it to GNOME:
+
+- `0x01` → Balanced
+- `0x02` → Power Saver
+- `0x03` → Performance
+
+The monitor opens `/dev/mem` with `O_RDONLY` and reads only the model-specific STNM address. It never writes physical memory, firmware, ACPI platform profiles, or CPU boost. The installer verifies that this read-only access works before enabling the service; kernels that block it are rejected rather than falling back to `acpi_call` or a custom driver.
+
+This is one-way **Fn+K → GNOME** synchronization. Selecting a profile in GNOME changes CPU policy but does not write the Xiaomi EC power table. The incompatible generic ACPI `platform_profile` mapping remains disabled.
+
+## Graphics driver
+
+The distribution RADV driver is used unchanged. This installer does not download, patch, replace, or repair Mesa. The legacy ACPI, PPD, WMI, and Mesa sources remaining in the repository are historical and are not used by `install.sh`.
+
+## Disabling / uninstallation
 
 ```sh
-cd tm2119-power-control && ./uninstall.sh
+./uninstall.sh
 ```
 
-This disables and removes the TM2119 service, CLI, runtime ACPI assets, boot module configuration, and OSD extension. It removes the custom PPD binary and systemd override, then restarts the distribution's stock `power-profiles-daemon`. Before removing the RADV payload and repair hook, it restores the latest stock driver from the backup. Distribution packages are left installed.
+This disables TuneD and tuned-ppd and removes legacy TM2119 service hooks. It deliberately **retains the boost-neutral TuneD configuration and all backups**, so re-enabling the services cannot select a stock boost-managing profile. It does not reinstall PPD, because the tested PPD path attempted unsupported boost writes on this model.
 
-## Architecture
+Re-enable the native setup with:
 
-### Xiaomi firmware path
+```sh
+sudo systemctl enable --now tuned.service tuned-ppd.service tm2119-hotkeyd.service
+```
 
-The runtime SSDT exposes a narrow wrapper around the firmware's **HAC1** AC profile table. `\APPL` selects the EC `STNM` mode and submits the correctly padded `SVRF` / ALIB `0x0C` payload. After every transition the service verifies **`\DPTC=0`**, preventing the broken dynamic thermal-query path from reaching the malformed `SVRP` buffer and its associated errors or unsafe thermal limit.
+## Verified behavior on the test laptop
 
-### Hotkey and GNOME synchronization
+All four TuneD profiles were applied individually. Each selected the expected governor and EPP on every CPU policy, while global and per-policy boost remained `0`. Power Saver, Balanced, and Performance were also switched through the power-profiles D-Bus API and reported the correct active profile. Physical Fn+K switching was confirmed by the laptop owner, and the monitor's OSD calls completed without errors. `tuned-adm verify` passed for the final Balanced configuration.
 
-A root Python service joins the ACPI generic-netlink multicast group and accepts Xiaomi WMI notification `0x16`. It reads `\_SB.PCI0.WMID.EVFN`, allows `_Q24`'s HPTC path to finish, reapplies the safe HAC1 route, and updates GNOME through `powerprofilesctl`. GNOME ActiveProfile changes take the reverse path. If generic netlink is unavailable, the service polls EC STNM instead.
-
-### PPD compatibility
-
-The included patch is against PPD commit `1a151ccd8bb42c050960f65ca3dee31effde6b36`. It skips per-policy boost writes when global CPU boost is disabled and disables the generic `platform_profile` driver on this model; TM2119's service owns that firmware path instead.
-
-### Rembrandt RADV correction
-
-On the affected TM2119, Rembrandt reports six active CUs in SE0/SA0 and an empty SA1. Mesa's generic GFX10.3 pixel-shader heuristic interpreted that topology as asymmetric and returned a two-CU mask, restricting pixel shaders to one of three WGPs. The patch returns the full CU mask when an SE/SA slot is empty; it preserves the original heuristic when all populated arrays are genuinely asymmetric.
-
-Validation through the unmodified Valheim capture harness showed repeatable default-present improvement from **22.297 FPS / 7.176 W GFX** to **44.948 and 44.962 FPS / 14.599 and 15.343 W GFX**. SQTT wave-cycle attribution changed from **97.46% / 1.27% / 1.26%** across WGP0/1/2 to **33.32% / 33.34% / 33.34%**. Immediate presentation measured **50.722 FPS** by elapsed time. These are sustained main-menu results, not a claim of identical playable-world Windows parity or a raw harness GREEN verdict.
-
-The correction changes no firmware, ACPI, SMU, kernel, clock-gating, or power-limit state. Only RADV is replaced, using an atomic in-place install with a verified stock backup for rollback.
-
-### Native OSD
-
-The `xiaomi-power-osd@mhe10` extension exports `org.tm2119.PowerProfile.ShowProfile` on the GNOME Shell session bus. It uses `osdWindowManager.showOne()` on newer Shell releases and `osdWindowManager.show()` on GNOME 45–48.
+These checks do not establish firmware power-limit equivalence, battery runtime, or a specific temperature under every workload.
 
 ## License
 
-GPL-3.0-or-later. The bundled `acpi_call` source retains its original copyright and license; see `acpi-call/acpi_call.c` and `LICENSE`.
+GPL-3.0-or-later. Legacy bundled sources retain their original copyright and license notices.

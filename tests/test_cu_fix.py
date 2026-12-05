@@ -81,11 +81,12 @@ class CuFixTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(driver.read_text(), "updated stock driver\n")
 
-    def test_service_repairs_updates_and_uninstall_restores_stock(self):
-        service = (ROOT / "systemd/tm2119-power-profile.service").read_text()
+    def test_native_install_and_uninstall_do_not_run_legacy_radv_repair(self):
+        install = (ROOT / "install.sh").read_text()
         uninstall = (ROOT / "uninstall.sh").read_text()
-        self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
-        self.assertIn("/usr/local/bin/tm2119-cu-fix restore", uninstall)
+        self.assertNotIn("tm2119-cu-fix", install)
+        self.assertNotIn("build-install-radv-rembrandt", install)
+        self.assertNotIn("tm2119-cu-fix", uninstall)
 
 
 if __name__ == "__main__":
