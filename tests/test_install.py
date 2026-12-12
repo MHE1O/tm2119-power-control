@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -95,6 +97,34 @@ class EppSyncTests(unittest.TestCase):
         self.sync("power-saver")
 
         self.assertEqual(self.preference.read_text().strip(), "power")
+
+
+class InstallHygieneTests(unittest.TestCase):
+    def test_ssdt_compiles_outside_the_tracked_tree(self):
+        iasl = shutil.which("iasl")
+        if not iasl:
+            self.skipTest("iasl not available")
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "tm2119-runtime"
+            subprocess.run(
+                [iasl, "-ve", "-p", str(out), str(ROOT / "acpi/tm2119-runtime.dsl")],
+                check=True, capture_output=True,
+            )
+            self.assertTrue(Path(str(out) + ".aml").is_file())
+        self.assertFalse((ROOT / "acpi/tm2119-runtime.aml").exists())
+
+    def test_staged_python_install_has_no_bytecode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            dest = Path(temporary) / "tm2119_power"
+            subprocess.run(["install", "-d", str(dest)], check=True)
+            sources = sorted((ROOT / "power/tm2119_power").glob("*.py"))
+            subprocess.run(
+                ["install", "-m", "0644", *[str(p) for p in sources], f"{dest}/"],
+                check=True,
+            )
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), [p.name for p in sources])
+            self.assertEqual(list(dest.rglob("*.pyc")), [])
+            self.assertEqual(list(dest.rglob("__pycache__")), [])
 
 
 if __name__ == "__main__":

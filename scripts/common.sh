@@ -80,7 +80,7 @@ install_mesa_build_dependencies() {
                 pkgconf-pkg-config curl ca-certificates xz patch bison flex glslang \
                 spirv-tools-devel libdrm-devel libxcb-devel libxshmfence-devel \
                 libXrandr-devel wayland-devel wayland-protocols-devel \
-                libdisplay-info-devel expat-devel libelf-devel zlib-devel zstd-devel
+                libdisplay-info-devel expat-devel elfutils-libelf-devel zlib-devel libzstd-devel
             # 32-bit games load the i686 RADV build, so build it from the same
             # patched source with the multilib development files.
             dnf install -y glibc-devel.i686 libstdc++-devel.i686 libgcc.i686 \

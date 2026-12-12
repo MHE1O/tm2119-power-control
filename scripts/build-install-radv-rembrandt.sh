@@ -6,10 +6,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/common.sh"
 
 VERSION=26.2.6
-ARCHIVE_SHA256=b9436b3e1a8be76fbd4823dc884f90596ab7c6ac5e1867a305e66ffccfb31a92
+ARCHIVE_SHA256="${TM2119_MESA_ARCHIVE_SHA256:-b9436b3e1a8be76fbd4823dc884f90596ab7c6ac5e1867a305e66ffccfb31a92}"
 UPSTREAM="https://archive.mesa3d.org/mesa-$VERSION.tar.xz"
 PATCH="$ROOT/patches/mesa-rembrandt-empty-sa-ps-cu-mask.patch"
-ARCHIVE="$ROOT/.build/mesa-$VERSION.tar.xz"
+ARCHIVE="${TM2119_MESA_ARCHIVE:-$ROOT/.build/mesa-$VERSION.tar.xz}"
 SOURCE="${TM2119_MESA_SOURCE:-$ROOT/.build/mesa-$VERSION}"
 BUILD="${TM2119_MESA_BUILD:-$ROOT/.build/mesa-$VERSION-radv}"
 # 32-bit builds use the same source tree but need a separate build directory.
@@ -39,14 +39,37 @@ if [ "$BUILD_ONLY" = 0 ] && [ -z "$DESTDIR" ]; then
     [ "$(id -u)" = 0 ] || fail "Run this script as root, use --build-only, or set DESTDIR for staging"
 fi
 
+# Download to a temporary file, verify its SHA-256, then rename into place.
+# A cached archive that fails its checksum is replaced instead of poisoning
+# every later run; a failed verification deletes the partial download.
+fetch_mesa_archive() {
+    if [ -f "$ARCHIVE" ] && echo "$ARCHIVE_SHA256  $ARCHIVE" | sha256sum -c - >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -f "$ARCHIVE" ]; then
+        echo "Warning: cached Mesa archive $ARCHIVE failed its SHA-256 check; replacing it." >&2
+        rm -f "$ARCHIVE"
+    fi
+    local tmp_archive
+    tmp_archive="$(mktemp "$ROOT/.build/.mesa-$VERSION.tar.xz.tmp.XXXXXX")"
+    # Force IPv4: the Mesa archive CDN resets IPv6 downloads on some hosts.
+    if ! curl -4 -fL --retry 3 --retry-all-errors "$UPSTREAM" -o "$tmp_archive"; then
+        rm -f "$tmp_archive"
+        fail "Failed to download the Mesa archive from $UPSTREAM. Delete any partial download and rerun this script to retry."
+    fi
+    if ! echo "$ARCHIVE_SHA256  $tmp_archive" | sha256sum -c - >/dev/null 2>&1; then
+        rm -f "$tmp_archive"
+        fail "Mesa archive SHA-256 checksum verification failed; the partial archive was deleted. Rerun this script to retry the download."
+    fi
+    install -d "$(dirname "$ARCHIVE")"
+    mv "$tmp_archive" "$ARCHIVE"
+}
+
 install -d "$ROOT/.build"
 if [ ! -f "$SOURCE/src/amd/common/ac_gpu_info.c" ]; then
     [ "$SOURCE" = "$ROOT/.build/mesa-$VERSION" ] || \
         fail "Custom TM2119_MESA_SOURCE does not contain Mesa sources: $SOURCE"
-    if [ ! -f "$ARCHIVE" ]; then
-        # Force IPv4: the Mesa archive CDN resets IPv6 downloads on some hosts.
-        curl -4 -fL --retry 3 --retry-all-errors "$UPSTREAM" -o "$ARCHIVE"
-    fi
+    fetch_mesa_archive
     echo "$ARCHIVE_SHA256  $ARCHIVE" | sha256sum -c -
     tar -xJf "$ARCHIVE" -C "$ROOT/.build"
 fi
@@ -173,8 +196,15 @@ install -m 0755 "$DRIVER" "$LIB_DIR/libvulkan_radeon.so"
 if [ "$I686_BUILT" = 1 ]; then
     install -d "$LIB_DIR/i686"
     install -m 0755 "$DRIVER_I686" "$LIB_DIR/i686/libvulkan_radeon.so"
+elif [ "$BUILD_I686_ENABLED" = 0 ]; then
+    # Intentional skip (--no-i686 / TM2119_BUILD_I686=0): never pair the new
+    # 64-bit payload with a stale payload from an earlier Mesa version.
+    if [ -f "$LIB_DIR/i686/libvulkan_radeon.so" ]; then
+        echo "32-bit RADV build intentionally skipped; removing stale 32-bit RADV payload $LIB_DIR/i686/libvulkan_radeon.so" >&2
+        rm -f "$LIB_DIR/i686/libvulkan_radeon.so"
+    fi
 elif [ -f "$LIB_DIR/i686/libvulkan_radeon.so" ]; then
-    echo "Keeping the previously installed 32-bit RADV payload in $LIB_DIR/i686"
+    echo "Warning: keeping the previously installed 32-bit RADV payload in $LIB_DIR/i686, but it was NOT rebuilt in this run and may be a different Mesa version than the new 64-bit payload (version mismatch risk). 32-bit games will keep using that older driver; fix the 32-bit build and rerun." >&2
 fi
 install -m 0755 "$ROOT/scripts/tm2119-cu-fix.sh" "$BIN_DIR/tm2119-cu-fix"
 

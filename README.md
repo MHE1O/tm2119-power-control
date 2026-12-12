@@ -43,7 +43,7 @@ git clone https://github.com/MHE1O/tm2119-power-control.git && cd tm2119-power-c
 The installer:
 
 1. Installs ACPI, Python, PPD, compiler, and current-kernel header dependencies.
-2. Compiles `tm2119-runtime.dsl` with `iasl` and installs the resulting AML.
+2. Compiles `acpi/tm2119-runtime.dsl` with `iasl` into `.build/tm2119-runtime.aml` (the gitignored build directory, so installing never modifies tracked files) and installs the resulting AML from there.
 3. Builds the pinned, TM2119-patched `power-profiles-daemon` and installs its systemd override.
 4. Downloads checksum-verified Mesa 26.2.6, applies only the Rembrandt empty-shader-array correction, and builds RADV without the other graphics drivers. On Fedora/Nobara the multilib toolchain is used to build the i686 driver from the same patched source.
 5. Installs `tm2119-cu-fix`, backs up the distribution RADV libraries (64-bit and, when available, 32-bit), and atomically installs the corrected drivers at the distribution paths so Steam and pressure-vessel use them without environment overrides.
@@ -55,7 +55,7 @@ An internet connection is required for package installation and the pinned PPD a
 
 Restart games and other running Vulkan applications after installation. No custom Vulkan ICD, `VK_ICD_FILENAMES`, login-cycle, or desktop environment change is required.
 
-After a kernel update, rerun `./install.sh` if `acpi_call` is unavailable for the new kernel. To build the RADV correction without installing it, run `scripts/build-install-radv-rembrandt.sh --build-only`; `DESTDIR=/path/to/stage` stages an installation without root privileges. Set `TM2119_MESA_SOURCE` and `TM2119_MESA_BUILD` to build from a different Mesa source tree or build directory, and `TM2119_MESA_BUILD_I686` to relocate the 32-bit build directory.
+After a kernel update, rerun `./install.sh` if `acpi_call` is unavailable for the new kernel. To build the RADV correction without installing it, run `scripts/build-install-radv-rembrandt.sh --build-only`; `DESTDIR=/path/to/stage` stages an installation without root privileges. Set `TM2119_MESA_SOURCE` and `TM2119_MESA_BUILD` to build from a different Mesa source tree or build directory, and `TM2119_MESA_BUILD_I686` to relocate the 32-bit build directory. The test suite additionally uses the test-only overrides `TM2119_MESA_ARCHIVE`, `TM2119_MESA_ARCHIVE_SHA256`, and `TM2119_RADV_DRIVER_PATHS` (colon-separated driver scan list for `tm2119-cu-fix`) to point builds and driver scans at sandbox fixtures; they are not needed for normal installs.
 
 ## Usage
 
@@ -88,14 +88,23 @@ Do not enable `tlp`, `tuned`, `auto-cpufreq`, or `system76-power` alongside PPD;
 ### Rembrandt CU diagnostic and rollback
 
 ```sh
-tm2119-cu-fix check       # 0 = healthy/unaffected, 1 = affected driver is unpatched
-sudo tm2119-cu-fix fix    # back up stock RADV and install the correction
-sudo tm2119-cu-fix restore # roll back to the latest backed-up stock RADV
+tm2119-cu-fix check       # 0 = every affected driver is patched (or unaffected); 1 = any affected driver is unpatched, its payload is missing, or a configured driver was not found
+sudo tm2119-cu-fix fix    # back up stock RADV and install the correction; exits non-zero if any affected driver is skipped
+sudo tm2119-cu-fix restore # roll back to the latest backed-up stock RADV, verified by hash
 ```
 
 The checker reads the RADV topology reported by `vulkaninfo` and looks for AMD `0x1002:0x1681`, two shader arrays per SE, and an empty `SE0/SA1`. It checks every installed RADV driver: `/usr/lib64/libvulkan_radeon.so` on Fedora/RHEL, `/usr/lib/libvulkan_radeon.so` on Arch (and the i686 driver on multilib systems), and `/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so` on Ubuntu/Debian. Stock backups live in `/var/lib/tm2119-power/backup/` (`libvulkan_radeon.so.stock` for 64-bit, `libvulkan_radeon.so.stock.i686` for 32-bit); a distro update is backed up before the patched payload is reapplied. `tm2119-power-profile.service` runs the repair automatically whenever the service starts.
 
-The 32-bit driver is built automatically when the multilib development files are present. Pass `--no-i686` or set `TM2119_BUILD_I686=0` to skip it; without it, 32-bit games keep using the unpatched stock driver.
+All three commands report per-driver status. `fix` processes every driver and exits non-zero when any affected driver was skipped — for example because its patched payload is missing — even if the other drivers were patched successfully; the service therefore fails to start loudly, naming the missing payload, instead of silently running with an unpatched driver. To recover, rebuild and install the payloads, then reapply the correction:
+
+```sh
+sudo scripts/build-install-radv-rembrandt.sh
+sudo tm2119-cu-fix fix
+```
+
+`restore` decides purely by hash: a driver matching its stock backup is already stock; a driver matching the patched payload is rolled back from the (differing) backup and verified; and if the patched payload is missing while the driver does not match the backup, restore fails stating that stock state cannot be verified rather than claiming no rollback is needed. Rebuild the payload as above before uninstalling in that situation so the rollback can be verified.
+
+The 32-bit driver is built automatically when the multilib development files are present. Pass `--no-i686` or set `TM2119_BUILD_I686=0` to skip it intentionally; a stale i686 payload from an earlier build is then removed, so `check` reports the 32-bit driver honestly instead of pairing it with a different Mesa version than the 64-bit payload. If a 32-bit build is attempted but fails, the previous payload is kept only with a loud version-mismatch warning. Without a 32-bit payload, 32-bit games keep using the unpatched stock driver.
 
 ## Uninstallation
 
@@ -103,7 +112,7 @@ The 32-bit driver is built automatically when the multilib development files are
 cd tm2119-power-control && ./uninstall.sh
 ```
 
-This disables and removes the TM2119 service, CLI, runtime ACPI assets, boot module configuration, and OSD extension. It removes the custom PPD binary and systemd override, then restarts the distribution's stock `power-profiles-daemon`. Before removing the RADV payload and repair hook, it restores the latest stock driver from the backup. Distribution packages are left installed.
+This disables and removes the TM2119 service, CLI, runtime ACPI assets, boot module configuration, and OSD extension. It removes the custom PPD binary and systemd override, then restarts the distribution's stock `power-profiles-daemon`. Before removing the RADV payload and repair hook, it restores the latest stock driver from the backup, verified by hash (`tm2119-cu-fix restore`). If the patched payload is missing and the installed driver does not match the backup, stock state cannot be verified: the uninstaller warns and continues rather than claiming the stock driver is in place. Rebuild the payload first (`sudo scripts/build-install-radv-rembrandt.sh`, then `sudo tm2119-cu-fix fix`) so the rollback can be verified. Distribution packages are left installed.
 
 ## Architecture
 
@@ -113,7 +122,7 @@ The runtime SSDT exposes a narrow wrapper around the firmware's **HAC1** AC prof
 
 ### Hotkey and GNOME synchronization
 
-A root Python service joins the ACPI generic-netlink multicast group and accepts Xiaomi WMI notification `0x16`. It reads `\_SB.PCI0.WMID.EVFN`, allows `_Q24`'s HPTC path to finish, reapplies the safe HAC1 route, and updates GNOME through `powerprofilesctl`. GNOME ActiveProfile changes take the reverse path. If generic netlink is unavailable, the service polls EC STNM instead.
+A root Python service joins the ACPI generic-netlink multicast group and accepts Xiaomi WMI notification `0x16`. It reads `\_SB.PCI0.WMID.EVFN`, then polls EC STNM until it actually changes (bounded wait, since `_Q24`'s HPTC path updates STNM after a ~500 ms firmware delay) before reapplying the safe HAC1 route and updating GNOME through `powerprofilesctl`; an Fn+K event with no STNM change is ignored rather than re-announcing the current profile. GNOME ActiveProfile changes take the reverse path. If generic netlink is unavailable, the service polls EC STNM instead.
 
 ### PPD compatibility
 

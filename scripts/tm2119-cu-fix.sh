@@ -22,13 +22,12 @@ driver_entries() {
         return 0
     fi
 
+    # TM2119_RADV_DRIVER_PATHS (colon-separated) overrides the scan list;
+    # the multi-driver tests use it to point at sandbox fixtures.
     local driver seen=" "
-    for driver in \
-        /usr/lib64/libvulkan_radeon.so \
-        /usr/lib/x86_64-linux-gnu/libvulkan_radeon.so \
-        /usr/lib/libvulkan_radeon.so \
-        /usr/lib32/libvulkan_radeon.so \
-        /usr/lib/i386-linux-gnu/libvulkan_radeon.so; do
+    local -a path_list
+    IFS=':' read -ra path_list <<< "${TM2119_RADV_DRIVER_PATHS:-/usr/lib64/libvulkan_radeon.so:/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so:/usr/lib/libvulkan_radeon.so:/usr/lib32/libvulkan_radeon.so:/usr/lib/i386-linux-gnu/libvulkan_radeon.so}"
+    for driver in "${path_list[@]}"; do
         [ -f "$driver" ] || continue
         case "$seen" in
             *" $driver "*) continue ;;
@@ -50,6 +49,20 @@ driver_entries() {
 driver_is_patched() {
     [ -f "$2" ] && [ -f "$1" ] &&
         [ "$(sha256sum "$2" | cut -d' ' -f1)" = "$(sha256sum "$1" | cut -d' ' -f1)" ]
+}
+
+file_hash() {
+    sha256sum "$1" | cut -d' ' -f1
+}
+
+# An explicitly configured driver that does not exist is "not found", not
+# "unpatched": report it before any topology/payload logic can mask that.
+explicit_driver_missing() {
+    [ -n "${TM2119_RADV_DRIVER:-}" ] && [ ! -f "$TM2119_RADV_DRIVER" ]
+}
+
+report_driver_not_found() {
+    echo "Error: RADV driver $1 not found (configured driver path does not exist)."
 }
 
 read_topology() {
@@ -78,6 +91,10 @@ affected_topology() {
 }
 
 check() {
+    if explicit_driver_missing; then
+        report_driver_not_found "$TM2119_RADV_DRIVER"
+        return 1
+    fi
     read_topology
     if ! affected_topology; then
         echo "Healthy: no Rembrandt GPU with an empty SA1 was detected."
@@ -87,7 +104,10 @@ check() {
     local found=0 status=0 driver patched backup
     while IFS='|' read -r driver patched backup; do
         found=1
-        if [ ! -f "$patched" ]; then
+        if [ ! -f "$driver" ]; then
+            report_driver_not_found "$driver"
+            status=1
+        elif [ ! -f "$patched" ]; then
             echo "Bug present: $driver is not patched; missing payload $patched."
             status=1
         elif driver_is_patched "$driver" "$patched"; then
@@ -103,17 +123,29 @@ check() {
 }
 
 fix() {
+    if explicit_driver_missing; then
+        report_driver_not_found "$TM2119_RADV_DRIVER"
+        return 1
+    fi
     read_topology
     if ! affected_topology; then
         echo "No affected Rembrandt topology; leaving RADV unchanged."
         return 0
     fi
 
-    local found=0 driver patched backup
+    # Process every driver, then fail if any affected driver was skipped or
+    # could not be verified, even if the others were patched successfully.
+    local found=0 status=0 driver patched backup
     while IFS='|' read -r driver patched backup; do
         found=1
+        if [ ! -f "$driver" ]; then
+            report_driver_not_found "$driver"
+            status=1
+            continue
+        fi
         if [ ! -f "$patched" ]; then
-            echo "Skipping $driver: no patched payload at $patched" >&2
+            echo "Skipping $driver: missing payload $patched" >&2
+            status=1
             continue
         fi
         if driver_is_patched "$driver" "$patched"; then
@@ -127,33 +159,73 @@ fix() {
         mv "$backup.tm2119-new" "$backup"
         install -m 0755 "$patched" "$driver.tm2119-new"
         mv "$driver.tm2119-new" "$driver"
-        driver_is_patched "$driver" "$patched" ||
-            fail "Patched RADV verification failed for $driver"
+        if ! driver_is_patched "$driver" "$patched"; then
+            echo "Error: Patched RADV verification failed for $driver" >&2
+            status=1
+            continue
+        fi
         echo "Installed patched RADV at $driver; stock backup: $backup"
     done < <(driver_entries)
 
     [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    return "$status"
 }
 
 restore() {
-    local found=0 driver patched backup
+    # Decide purely by hash per driver: never claim stock is in place
+    # without proof. Aggregate failures across drivers like fix/check.
+    local found=0 status=0 driver patched backup
+    local driver_hash backup_hash patched_hash
     while IFS='|' read -r driver patched backup; do
         found=1
-        if [ ! -f "$patched" ] || ! driver_is_patched "$driver" "$patched"; then
+        if [ ! -f "$driver" ]; then
+            report_driver_not_found "$driver"
+            status=1
+            continue
+        fi
+        driver_hash="$(file_hash "$driver")"
+        backup_hash=""
+        [ -f "$backup" ] && backup_hash="$(file_hash "$backup")"
+        patched_hash=""
+        [ -f "$patched" ] && patched_hash="$(file_hash "$patched")"
+
+        if [ -n "$backup_hash" ] && [ "$driver_hash" = "$backup_hash" ] &&
+            { [ -z "$patched_hash" ] || [ "$backup_hash" != "$patched_hash" ]; }; then
+            echo "Stock RADV is already in place at $driver; no rollback needed."
+            continue
+        fi
+        if [ -z "$patched_hash" ]; then
+            echo "Error: stock state cannot be verified for $driver: patched payload missing at $patched and the installed driver does not match the stock backup $backup." >&2
+            status=1
+            continue
+        fi
+        if [ "$driver_hash" != "$patched_hash" ]; then
             echo "Distribution RADV is already in place at $driver; no rollback needed."
             continue
         fi
-        [ -f "$backup" ] || fail "Stock RADV backup not found for $driver: $backup"
-        [ "$(sha256sum "$backup" | cut -d' ' -f1)" != "$(sha256sum "$patched" | cut -d' ' -f1)" ] ||
-            fail "Refusing to restore a backup that matches the patched driver"
+        # Driver matches the patched payload: roll back from the backup.
+        if [ -z "$backup_hash" ]; then
+            echo "Error: Stock RADV backup not found for $driver: $backup" >&2
+            status=1
+            continue
+        fi
+        if [ "$backup_hash" = "$patched_hash" ]; then
+            echo "Error: Refusing to restore a backup that matches the patched driver for $driver" >&2
+            status=1
+            continue
+        fi
         cp -p "$backup" "$driver.tm2119-new"
         mv "$driver.tm2119-new" "$driver"
-        [ "$(sha256sum "$backup" | cut -d' ' -f1)" = "$(sha256sum "$driver" | cut -d' ' -f1)" ] ||
-            fail "Stock RADV rollback verification failed for $driver"
+        if [ "$(file_hash "$backup")" != "$(file_hash "$driver")" ]; then
+            echo "Error: Stock RADV rollback verification failed for $driver" >&2
+            status=1
+            continue
+        fi
         echo "Restored stock RADV at $driver from $backup"
     done < <(driver_entries)
 
     [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    return "$status"
 }
 
 case "${1:-check}" in

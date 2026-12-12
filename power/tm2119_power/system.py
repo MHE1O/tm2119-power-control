@@ -23,6 +23,11 @@ CPUFREQ_POLICIES = "/sys/devices/system/cpu/cpufreq/policy*"
 PPD_DEST = "org.freedesktop.UPower.PowerProfiles"
 PPD_PATH = "/org/freedesktop/UPower/PowerProfiles"
 PPD_INTERFACE = "org.freedesktop.UPower.PowerProfiles"
+# The firmware's _Q24 waits ~500 ms before updating STNM after Fn+K. Poll
+# for the change (bounded) instead of trusting a fixed sleep, so a late
+# firmware transition is not mistaken for "same profile again".
+HOTKEY_STNM_TIMEOUT_SECONDS = 2.0
+HOTKEY_STNM_POLL_INTERVAL_SECONDS = 0.05
 
 PROFILE_INFO = {
     "power-saver": (
@@ -89,6 +94,28 @@ class SystemBackend:
     def get_stnm(self) -> int:
         self.ensure_acpi()
         return self._acpi_integer(self.acpi(r"\GETM"))
+
+    def wait_for_stnm_change(
+        self,
+        last_stnm: int,
+        timeout: float = HOTKEY_STNM_TIMEOUT_SECONDS,
+        interval: float = HOTKEY_STNM_POLL_INTERVAL_SECONDS,
+    ) -> int | None:
+        """Poll STNM until it differs from ``last_stnm`` (bounded wait).
+
+        Returns the new STNM value, or None if it never changed within
+        ``timeout`` — callers must then skip handling the hotkey entirely
+        (no re-apply, no OSD) instead of re-announcing the current profile.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            stnm = self.get_stnm()
+            if stnm != last_stnm:
+                return stnm
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            time.sleep(min(interval, remaining))
 
     def get_dptc(self) -> int:
         self.ensure_acpi()
@@ -223,9 +250,20 @@ class SystemBackend:
                             event = self._acpi_integer(self.acpi(r"\_SB.PCI0.WMID.EVFN"))
                             if event != 0x16:
                                 continue
-                            # _Q24 waits 500 ms before HPTC; apply the safe AC path after it.
-                            time.sleep(0.55)
-                            stnm = self.get_stnm()
+                            # _Q24 waits ~500 ms before HPTC updates STNM.
+                            # Poll until STNM actually changes (bounded);
+                            # a fixed sleep can read the old value and
+                            # re-apply/re-announce the current profile,
+                            # swallowing the press. On timeout with no
+                            # change, skip handling entirely and let the
+                            # change-guarded polling branch below continue.
+                            stnm = self.wait_for_stnm_change(last_stnm)
+                            if stnm is None:
+                                LOG.info(
+                                    "Fn+K event without an STNM change within %.1fs; ignoring",
+                                    HOTKEY_STNM_TIMEOUT_SECONDS,
+                                )
+                                continue
                             controller.handle_hotkey(stnm)
                             last_gnome = STNM_TO_PROFILE[stnm]
                             last_stnm = stnm

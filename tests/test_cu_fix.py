@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -27,6 +28,7 @@ class CuFixTests(unittest.TestCase):
         backup = root / "backup/libvulkan_radeon.so.stock"
         driver.parent.mkdir(parents=True)
         patched.parent.mkdir(parents=True)
+        backup.parent.mkdir(parents=True)
         driver.write_text("stock driver\n")
         patched.write_text("patched driver\n")
         vulkaninfo = root / "bin/vulkaninfo"
@@ -81,11 +83,165 @@ class CuFixTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(driver.read_text(), "updated stock driver\n")
 
+    def run_script(self, command, env):
+        return subprocess.run(
+            ["bash", str(SCRIPT), command], env=env, text=True, capture_output=True
+        )
+
+    def multi_fixture(self, temporary, with_i686_payload=True):
+        """64-bit (ELF) + 32-bit drivers discovered via the scan-path override."""
+        bash = shutil.which("bash")
+        true = shutil.which("true")
+        if not bash or not true:
+            self.skipTest("ELF binaries needed to classify the 64-bit fixture driver")
+        root = Path(temporary)
+        driver64 = root / "lib64/libvulkan_radeon.so"
+        driver32 = root / "lib32/libvulkan_radeon.so"
+        driver64.parent.mkdir(parents=True)
+        driver32.parent.mkdir(parents=True)
+        shutil.copy(bash, driver64)
+        driver32.write_text("stock 32-bit driver\n")
+        patched_dir = root / "mesa"
+        patched64 = patched_dir / "libvulkan_radeon.so"
+        patched64.parent.mkdir(parents=True)
+        shutil.copy(true, patched64)
+        if patched64.read_bytes() == driver64.read_bytes():
+            self.skipTest("fixture ELF binaries happen to be identical")
+        patched32 = patched_dir / "i686/libvulkan_radeon.so"
+        if with_i686_payload:
+            patched32.parent.mkdir(parents=True)
+            patched32.write_text("patched 32-bit driver\n")
+        vulkaninfo = root / "bin/vulkaninfo"
+        vulkaninfo.parent.mkdir()
+        vulkaninfo.write_text(
+            f"#!/bin/sh\n[ \"${{RADV_DEBUG:-}}\" = info ] || exit 0\ncat >&2 <<'EOF'\n{AFFECTED_GPU}EOF\n"
+        )
+        vulkaninfo.chmod(0o755)
+        env = os.environ.copy()
+        env.pop("TM2119_RADV_DRIVER", None)
+        env.pop("TM2119_RADV_PATCHED", None)
+        env.pop("TM2119_RADV_BACKUP", None)
+        env.update({
+            "TM2119_RADV_DRIVER_PATHS": f"{driver64}:{driver32}",
+            "TM2119_RADV_PATCHED_DIR": str(patched_dir),
+            "TM2119_RADV_BACKUP_DIR": str(root / "backup"),
+            "TM2119_VULKANINFO": str(vulkaninfo),
+        })
+        return driver64, driver32, patched64, patched32, env
+
+    def test_fix_patches_available_driver_but_exits_nonzero_when_i686_payload_missing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, patched64, patched32, env = self.multi_fixture(
+                temporary, with_i686_payload=False
+            )
+            result = self.run_script("fix", env)
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, combined)
+            self.assertIn(str(patched32), combined)
+            self.assertIn("missing payload", combined)
+            self.assertEqual(driver64.read_bytes(), patched64.read_bytes())
+            self.assertEqual(driver32.read_text(), "stock 32-bit driver\n")
+
+    def test_check_reports_status_of_every_driver(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, _, _, env = self.multi_fixture(
+                temporary, with_i686_payload=False
+            )
+            self.run_script("fix", env)
+            result = self.run_script("check", env)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn(f"Healthy: patched RADV is installed at {driver64}", result.stdout)
+            self.assertIn(str(driver32), result.stdout)
+            self.assertIn("missing payload", result.stdout)
+
+    def test_fix_missing_payload_single_driver_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, _, env = self.fixture(temporary)
+            patched.unlink()
+            result = self.run_script("fix", env)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(str(patched), result.stdout + result.stderr)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+
+    def test_fix_unaffected_topology_is_noop_success(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, _, _, env = self.fixture(temporary, gpu_info="")
+            result = self.run_script("fix", env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+
+    def test_restore_stock_already_in_place_even_when_payload_missing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env = self.fixture(temporary)
+            backup.write_text("stock driver\n")
+            patched.unlink()
+            result = self.run_script("restore", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("already in place", result.stdout)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+
+    def test_restore_rolls_back_patched_driver_by_hash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env = self.fixture(temporary)
+            backup.write_text("stock driver\n")
+            driver.write_text("patched driver\n")
+            result = self.run_script("restore", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(driver.read_bytes(), backup.read_bytes())
+
+    def test_restore_missing_payload_cannot_verify_stock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env = self.fixture(temporary)
+            backup.write_text("stock driver\n")
+            driver.write_text("unknown driver\n")
+            patched.unlink()
+            result = self.run_script("restore", env)
+            combined = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, combined)
+            self.assertIn("cannot be verified", combined)
+            self.assertIn("patched payload missing", combined)
+            self.assertEqual(driver.read_text(), "unknown driver\n")
+
+    def test_restore_patched_driver_without_backup_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, _, _, env = self.fixture(temporary)
+            driver.write_text("patched driver\n")
+            result = self.run_script("restore", env)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("backup not found", (result.stdout + result.stderr).lower())
+
+    def test_nonexistent_configured_driver_is_not_found_in_all_commands(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, _, env = self.fixture(temporary)
+            env["TM2119_RADV_DRIVER"] = str(Path(temporary) / "missing/libvulkan_radeon.so")
+            for command in ("check", "fix", "restore"):
+                with self.subTest(command=command):
+                    result = self.run_script(command, env)
+                    combined = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, combined)
+                    self.assertIn("not found", combined.lower())
+                    if command == "check":
+                        self.assertNotIn("missing payload", combined.lower())
+
     def test_service_repairs_updates_and_uninstall_restores_stock(self):
         service = (ROOT / "systemd/tm2119-power-profile.service").read_text()
         uninstall = (ROOT / "uninstall.sh").read_text()
         self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
         self.assertIn("/usr/local/bin/tm2119-cu-fix restore", uninstall)
+
+    def test_service_start_surfaces_missing_payload_failure(self):
+        # Spec scenario "missing payload blocks service start loudly": the
+        # unit's ExecStartPre must be strict (no '-' ignore-failure prefix)
+        # and `fix` must exit non-zero naming the missing payload.
+        service = (ROOT / "systemd/tm2119-power-profile.service").read_text()
+        self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertNotIn("ExecStartPre=-", service)
+        with tempfile.TemporaryDirectory() as temporary:
+            _, patched, _, env = self.fixture(temporary)
+            patched.unlink()
+            result = self.run_script("fix", env)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(str(patched), result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

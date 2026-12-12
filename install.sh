@@ -29,14 +29,18 @@ install_runtime_dependencies "$MANAGER"
 # rates.  Build the patched driver and install it in place.
 "$ROOT/scripts/build-install-radv-rembrandt.sh" --install-deps
 
-iasl -ve -p "$ROOT/acpi/tm2119-runtime" "$ROOT/acpi/tm2119-runtime.dsl" >/dev/null
+# Compile the SSDT into .build/ (gitignored) so installing never modifies
+# tracked files in the repo tree; acpi/tm2119-runtime.dsl is the source.
+install -d "$ROOT/.build"
+iasl -ve -p "$ROOT/.build/tm2119-runtime" "$ROOT/acpi/tm2119-runtime.dsl" >/dev/null
 
 install -d /usr/local/lib/tm2119-power /usr/local/share/tm2119 \
     /usr/local/libexec /usr/local/bin \
     /etc/systemd/system/power-profiles-daemon.service.d "$STATE_DIR"
 rm -rf /usr/local/lib/tm2119-power/tm2119_power
-cp -a "$ROOT/power/tm2119_power" /usr/local/lib/tm2119-power/
-install -m 0644 "$ROOT/acpi/tm2119-runtime.aml" /usr/local/share/tm2119/tm2119-runtime.aml
+install -d /usr/local/lib/tm2119-power/tm2119_power
+install -m 0644 "$ROOT"/power/tm2119_power/*.py /usr/local/lib/tm2119-power/tm2119_power/
+install -m 0644 "$ROOT/.build/tm2119-runtime.aml" /usr/local/share/tm2119/tm2119-runtime.aml
 install -m 0755 "$ROOT/scripts/tm2119-power-profile" /usr/local/bin/tm2119-power-profile
 install -m 0644 "$ROOT/modules-load/tm2119-power.conf" /etc/modules-load.d/tm2119-power.conf
 install -m 0644 "$ROOT/systemd/tm2119-power-profile.service" /etc/systemd/system/tm2119-power-profile.service
