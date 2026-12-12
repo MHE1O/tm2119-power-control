@@ -9,13 +9,13 @@ It connects Xiaomi's firmware profile table to GNOME: **Fn+K**, GNOME Quick Sett
 ## Features
 
 - **Eco / Power Saver:** 20 W slow PPT, 35 W fast PPT, `power` EPP.
-- **Balanced:** 48 W slow PPT, 60 W fast PPT, `balance_performance` EPP.
+- **Balanced:** 48 W slow PPT, 60 W fast PPT, `balance_performance` EPP (`balance_power` on battery).
 - **Turbo / Performance:** 54 W slow PPT, 65 W fast PPT, `performance` EPP.
 - Fn+K cycling through Xiaomi WMI event `0x16`, with EC state polling as fallback.
 - Two-way synchronization with `power-profiles-daemon` and GNOME Quick Settings.
 - Native GNOME Shell OSD on GNOME **45, 46, 47, 48, 49, and 50**—no notification daemon required.
 - Automatic dependencies, patched PPD build, `acpi_call` setup, CLI, systemd service, and user extension installation.
-- A minimal, source-verified Mesa RADV correction for Rembrandt systems whose empty second shader array incorrectly restricts pixel shaders to two of six CUs.
+- A minimal, source-verified Mesa RADV correction for Rembrandt systems whose empty second shader array incorrectly restricts pixel shaders to two of six CUs. Without it, GPU-bound games run at roughly half their normal frame rate. Both the 64-bit and the 32-bit RADV builds are corrected, because 32-bit game executables (for example Black Mesa's `bms.exe`) load the i686 driver.
 - Arch Linux, Fedora / Nobara, and Ubuntu / Debian package-manager support.
 
 ## Installation
@@ -45,8 +45,8 @@ The installer:
 1. Installs ACPI, Python, PPD, compiler, and current-kernel header dependencies.
 2. Compiles `tm2119-runtime.dsl` with `iasl` and installs the resulting AML.
 3. Builds the pinned, TM2119-patched `power-profiles-daemon` and installs its systemd override.
-4. Downloads checksum-verified Mesa 26.2.6, applies only the Rembrandt empty-shader-array correction, and builds RADV without the other graphics drivers.
-5. Installs `tm2119-cu-fix`, backs up the distribution RADV library, and atomically installs the corrected driver at the distribution path so Steam and pressure-vessel use it without environment overrides.
+4. Downloads checksum-verified Mesa 26.2.6, applies only the Rembrandt empty-shader-array correction, and builds RADV without the other graphics drivers. On Fedora/Nobara the multilib toolchain is used to build the i686 driver from the same patched source.
+5. Installs `tm2119-cu-fix`, backs up the distribution RADV libraries (64-bit and, when available, 32-bit), and atomically installs the corrected drivers at the distribution paths so Steam and pressure-vessel use them without environment overrides.
 6. Uses an existing `acpi_call` module or builds the bundled GPL source against the running kernel.
 7. Installs and enables the root synchronization service, `/usr/local/bin/tm2119-power-profile`, and a service hook that reapplies the RADV correction after distribution Mesa updates.
 8. Installs and enables the OSD extension for `$SUDO_USER` (or the user reported by `logname`).
@@ -55,7 +55,7 @@ An internet connection is required for package installation and the pinned PPD a
 
 Restart games and other running Vulkan applications after installation. No custom Vulkan ICD, `VK_ICD_FILENAMES`, login-cycle, or desktop environment change is required.
 
-After a kernel update, rerun `./install.sh` if `acpi_call` is unavailable for the new kernel. To build the RADV correction without installing it, run `scripts/build-install-radv-rembrandt.sh --build-only`; `DESTDIR=/path/to/stage` stages an installation without root privileges.
+After a kernel update, rerun `./install.sh` if `acpi_call` is unavailable for the new kernel. To build the RADV correction without installing it, run `scripts/build-install-radv-rembrandt.sh --build-only`; `DESTDIR=/path/to/stage` stages an installation without root privileges. Set `TM2119_MESA_SOURCE` and `TM2119_MESA_BUILD` to build from a different Mesa source tree or build directory, and `TM2119_MESA_BUILD_I686` to relocate the 32-bit build directory.
 
 ## Usage
 
@@ -77,6 +77,14 @@ systemctl status tm2119-power-profile.service
 journalctl -u tm2119-power-profile.service
 ```
 
+### Power management integration
+
+`power-profiles-daemon` owns the CPU side of each profile: it sets the `amd-pstate` governor and EPP, and it chooses `balance_power` instead of `balance_performance` while on battery. The TM2119 service owns the Xiaomi firmware side and applies the matching HAC1/EC profile. Selecting **Power Saver (Eco)** therefore applies both the manufacturer's low-power firmware table and the distribution/GNOME power-saver policy.
+
+The service does not override a valid EPP that PPD already selected, so PPD's battery-aware choice is preserved. The generic kernel `platform_profile` driver is intentionally disabled in the PPD build: on this model it takes the broken `GSAC`/`SSAC=3` firmware path, while HAC1 is the safe route. CPU boost is left to the EC profile because this firmware rejects the Linux boost switches.
+
+Do not enable `tlp`, `tuned`, `auto-cpufreq`, or `system76-power` alongside PPD; its systemd unit conflicts with them by design. A separate TDP tool may remain installed, but avoid letting it and PPD both own the CPU boost switch.
+
 ### Rembrandt CU diagnostic and rollback
 
 ```sh
@@ -85,7 +93,9 @@ sudo tm2119-cu-fix fix    # back up stock RADV and install the correction
 sudo tm2119-cu-fix restore # roll back to the latest backed-up stock RADV
 ```
 
-The checker reads the RADV topology reported by `vulkaninfo` and looks for AMD `0x1002:0x1681`, two shader arrays per SE, and an empty `SE0/SA1`. It detects `/usr/lib64/libvulkan_radeon.so` on Fedora/RHEL, `/usr/lib/libvulkan_radeon.so` on Arch, and `/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so` on Ubuntu/Debian. Stock backups live in `/var/lib/tm2119-power/backup/`; a distro update is backed up before the patched payload is reapplied. `tm2119-power-profile.service` runs the repair automatically whenever the service starts.
+The checker reads the RADV topology reported by `vulkaninfo` and looks for AMD `0x1002:0x1681`, two shader arrays per SE, and an empty `SE0/SA1`. It checks every installed RADV driver: `/usr/lib64/libvulkan_radeon.so` on Fedora/RHEL, `/usr/lib/libvulkan_radeon.so` on Arch (and the i686 driver on multilib systems), and `/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so` on Ubuntu/Debian. Stock backups live in `/var/lib/tm2119-power/backup/` (`libvulkan_radeon.so.stock` for 64-bit, `libvulkan_radeon.so.stock.i686` for 32-bit); a distro update is backed up before the patched payload is reapplied. `tm2119-power-profile.service` runs the repair automatically whenever the service starts.
+
+The 32-bit driver is built automatically when the multilib development files are present. Pass `--no-i686` or set `TM2119_BUILD_I686=0` to skip it; without it, 32-bit games keep using the unpatched stock driver.
 
 ## Uninstallation
 
@@ -107,7 +117,7 @@ A root Python service joins the ACPI generic-netlink multicast group and accepts
 
 ### PPD compatibility
 
-The included patch is against PPD commit `1a151ccd8bb42c050960f65ca3dee31effde6b36`. It skips per-policy boost writes when global CPU boost is disabled and disables the generic `platform_profile` driver on this model; TM2119's service owns that firmware path instead.
+The included patch is against PPD commit `1a151ccd8bb42c050960f65ca3dee31effde6b36`. It skips per-policy boost writes because this firmware rejects both the global and per-policy boost switches, and it disables the generic `platform_profile` driver on this model; boost and the firmware profile are owned by the EC/HAC1 path instead.
 
 ### Rembrandt RADV correction
 

@@ -116,15 +116,23 @@ class SystemBackend:
 
     def sync_epp(self, profile: str) -> None:
         candidates = PROFILE_INFO[profile][3]
+        # power-profiles-daemon already owns EPP and chooses balance_power
+        # instead of balance_performance while on battery.  Preserve either of
+        # the profile's preferred values so this service does not undo PPD's
+        # battery-aware choice on every synchronization pass.
+        preferred = set(candidates[:2])
         for policy in glob.glob(CPUFREQ_POLICIES):
             policy_path = Path(policy)
             preference = policy_path / "energy_performance_preference"
             available_path = policy_path / "energy_performance_available_preferences"
             if not preference.exists() or not available_path.exists():
                 continue
+            current = preference.read_text().strip()
+            if current in preferred:
+                continue
             available = available_path.read_text().split()
             target = next((item for item in candidates if item in available), None)
-            if target is None or preference.read_text().strip() == target:
+            if target is None or current == target:
                 continue
             try:
                 preference.write_text(target)
@@ -136,7 +144,12 @@ class SystemBackend:
             raise ValueError(f"unsupported power profile: {profile}")
         self.ensure_acpi()
         mode = PROFILE_TO_STNM[profile]
-        self.acpi(rf"\APPL {mode:#x}")
+        raw = self.acpi(rf"\APPL {mode:#x}")
+        stnm = self._acpi_integer(raw)
+        if stnm != mode:
+            raise RuntimeError(
+                f"EC profile mismatch: expected {mode:#04x}, got {stnm:#04x}"
+            )
         dptc = self.get_dptc()
         if dptc != 0:
             raise RuntimeError(f"DPTC lock failed: expected 0, got {dptc}")
@@ -152,6 +165,10 @@ class SystemBackend:
         for bus in glob.glob("/run/user/[0-9]*/bus"):
             runtime_dir = str(Path(bus).parent)
             uid = int(Path(runtime_dir).name)
+            if uid < 1000:
+                # Skip root and system users; they do not own a GNOME Shell
+                # session and would only produce noisy D-Bus failures.
+                continue
             try:
                 user = pwd.getpwuid(uid)
                 env = {

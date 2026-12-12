@@ -23,6 +23,10 @@ STATE_DIR=/var/lib/tm2119-power
 echo "Installing TM2119 Power Control for $DESKTOP_USER ($MANAGER)"
 install_runtime_dependencies "$MANAGER"
 "$ROOT/scripts/build-install-power-profiles-daemon.sh" --install-deps
+
+# Rembrandt reports two shader arrays per SE with all six CUs in SA0.  Stock
+# RADV then limits pixel shaders to 2 of 6 CUs, roughly halving game frame
+# rates.  Build the patched driver and install it in place.
 "$ROOT/scripts/build-install-radv-rembrandt.sh" --install-deps
 
 iasl -ve -p "$ROOT/acpi/tm2119-runtime" "$ROOT/acpi/tm2119-runtime.dsl" >/dev/null
@@ -58,7 +62,7 @@ modprobe acpi_configfs
 
 systemctl daemon-reload
 systemctl restart power-profiles-daemon.service
-systemctl enable tm2119-power-profile.service
+systemctl reenable tm2119-power-profile.service
 systemctl restart tm2119-power-profile.service
 
 runuser -u "$DESKTOP_USER" -- env HOME="$USER_HOME" \

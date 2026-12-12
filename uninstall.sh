@@ -11,8 +11,10 @@ source "$ROOT/scripts/common.sh"
 UUID=xiaomi-power-osd@mhe10
 STATE_DIR=/var/lib/tm2119-power
 
+# Restore the stock RADV driver before removing the patched payload and helper.
 if [ -x /usr/local/bin/tm2119-cu-fix ]; then
-    /usr/local/bin/tm2119-cu-fix restore
+    /usr/local/bin/tm2119-cu-fix restore || \
+        echo "Warning: could not restore the stock RADV driver automatically" >&2
 fi
 systemctl disable --now tm2119-power-profile.service 2>/dev/null || true
 rm -f /etc/systemd/system/tm2119-power-profile.service

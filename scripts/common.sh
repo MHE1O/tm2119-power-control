@@ -81,6 +81,17 @@ install_mesa_build_dependencies() {
                 spirv-tools-devel libdrm-devel libxcb-devel libxshmfence-devel \
                 libXrandr-devel wayland-devel wayland-protocols-devel \
                 libdisplay-info-devel expat-devel libelf-devel zlib-devel zstd-devel
+            # 32-bit games load the i686 RADV build, so build it from the same
+            # patched source with the multilib development files.
+            dnf install -y glibc-devel.i686 libstdc++-devel.i686 libgcc.i686 \
+                libdrm-devel.i686 elfutils-libelf-devel.i686 libzstd-devel.i686 \
+                zlib-ng-compat-devel.i686 expat-devel.i686 libffi-devel.i686 \
+                libX11-devel.i686 libxcb-devel.i686 libXau-devel.i686 \
+                libXdmcp-devel.i686 libXext-devel.i686 libXfixes-devel.i686 \
+                libXrandr-devel.i686 libXrender-devel.i686 libxshmfence-devel.i686 \
+                wayland-devel.i686 libdisplay-info-devel.i686 \
+                vulkan-loader-devel.i686 || \
+                echo "Warning: 32-bit Mesa build dependencies are unavailable; the 64-bit driver will still be built." >&2
             ;;
         apt)
             DEBIAN_FRONTEND=noninteractive apt-get install -y \

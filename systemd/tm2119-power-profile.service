@@ -13,4 +13,8 @@ Restart=on-failure
 RestartSec=2s
 
 [Install]
-WantedBy=multi-user.target
+# power-profiles-daemon.service is ordered after multi-user.target, so this
+# unit must be pulled by graphical.target rather than multi-user.target.
+# Pulling it from multi-user.target would create an ordering cycle and systemd
+# would silently drop the job at boot.
+WantedBy=graphical.target

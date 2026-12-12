@@ -13,47 +13,67 @@ index cf4f230..cd22f3a 100644
    ppd_driver_amd_pstate_get_type,
  
 diff --git a/src/ppd-driver-amd-pstate.c b/src/ppd-driver-amd-pstate.c
-index 6ed597e..9f985c0 100644
+index 6ed597e..01e5e9f 100644
 --- a/src/ppd-driver-amd-pstate.c
 +++ b/src/ppd-driver-amd-pstate.c
-@@ -16,6 +16,7 @@
- #include "ppd-driver-amd-pstate.h"
+@@ -154,21 +154,6 @@ profile_to_epp_pref (PpdProfile profile, gboolean battery)
+   g_return_val_if_reached (NULL);
+ }
  
- #define CPUFREQ_POLICY_DIR "/sys/devices/system/cpu/cpufreq/"
-+#define CPUFREQ_BOOST_PATH "/sys/devices/system/cpu/cpufreq/boost"
- #define PSTATE_STATUS_PATH "/sys/devices/system/cpu/amd_pstate/status"
- 
- struct _PpdDriverAmdPstate
-@@ -196,6 +197,9 @@ apply_pref_to_devices (GPtrArray   *devices,
+-static const char *
+-profile_to_cpb_pref (PpdProfile profile)
+-{
+-  switch (profile) {
+-  case PPD_PROFILE_POWER_SAVER:
+-    return "0";
+-  case PPD_PROFILE_BALANCED:
+-  case PPD_PROFILE_PERFORMANCE:
+-    return "1";
+-  }
+-
+-  g_return_val_if_reached (NULL);
+-
+-}
+-
+ static const char *
+ profile_to_min_freq (PpdProfile profile)
+ {
+@@ -192,7 +177,6 @@ apply_pref_to_devices (GPtrArray   *devices,
+ {
+   const char *epp_pref;
+   const char *gov_pref;
+-  const char *cpb_pref;
    const char *min_freq;
    g_autofree char *status = NULL;
    g_autofree char *pstate_status_path = NULL;
-+  g_autofree char *global_cpb_path = NULL;
-+  g_autofree char *global_cpb = NULL;
-+  gboolean global_cpb_disabled = FALSE;
+@@ -211,14 +195,12 @@ apply_pref_to_devices (GPtrArray   *devices,
  
-   if (profile == PPD_PROFILE_UNSET)
-     return TRUE;
-@@ -214,6 +218,13 @@ apply_pref_to_devices (GPtrArray   *devices,
-   cpb_pref = profile_to_cpb_pref (profile);
+   epp_pref = profile_to_epp_pref (profile, battery);
+   gov_pref = profile_to_gov_pref (profile);
+-  cpb_pref = profile_to_cpb_pref (profile);
    min_freq = profile_to_min_freq (profile);
  
-+  /* A disabled global boost switch is an explicit platform policy.  Do not
-+   * try to override it through the per-policy controls, which may reject
-+   * such writes and abort the whole profile transition. */
-+  global_cpb_path = ppd_utils_get_sysfs_path (CPUFREQ_BOOST_PATH);
-+  if (g_file_get_contents (global_cpb_path, &global_cpb, NULL, NULL))
-+    global_cpb_disabled = g_strchomp (global_cpb)[0] == '0';
-+
    for (guint i = 0; i < devices->len; ++i) {
      const char *base = g_ptr_array_index (devices, i);
      g_autofree char *epp = NULL;
-@@ -236,7 +247,7 @@ apply_pref_to_devices (GPtrArray   *devices,
+     g_autofree char *gov = NULL;
+-    g_autofree char *cpb = NULL;
+     g_autofree char *min_freq_path = NULL;
+ 
+     gov = g_build_filename (base,
+@@ -235,11 +217,10 @@ apply_pref_to_devices (GPtrArray   *devices,
+     if (!ppd_utils_write (epp, epp_pref, error))
        return FALSE;
  
-     cpb = g_build_filename (base, "boost", NULL);
+-    cpb = g_build_filename (base, "boost", NULL);
 -    if (g_file_test (cpb, G_FILE_TEST_EXISTS)) {
-+    if (!global_cpb_disabled && g_file_test (cpb, G_FILE_TEST_EXISTS)) {
-       if (!ppd_utils_write (cpb, cpb_pref, error))
-         return FALSE;
-     }
+-      if (!ppd_utils_write (cpb, cpb_pref, error))
+-        return FALSE;
+-    }
++    /* TM2119: the firmware rejects both the global and per-policy boost
++     * switches (EINVAL), and the generic cpufreq store leaves the flag
++     * inconsistent.  Boost is owned by the EC profile, so skip it instead of
++     * aborting the whole profile transition. */
+ 
+     min_freq_path = g_build_filename (base, min_freq, NULL);
+     if (g_file_test (min_freq_path, G_FILE_TEST_EXISTS)) {

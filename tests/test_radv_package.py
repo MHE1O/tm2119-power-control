@@ -28,6 +28,8 @@ class RadvPackageTests(unittest.TestCase):
         self.assertIn("b9436b3e1a8be76fbd4823dc884f90596ab7c6ac5e1867a305e66ffccfb31a92", content)
         self.assertIn("-Dvulkan-drivers=amd", content)
         self.assertIn("-Dgallium-drivers=", content)
+        self.assertIn("i686/libvulkan_radeon.so", content)
+        self.assertIn("--cross-file", content)
         self.assertNotIn("/usr/lib64/libvulkan_radeon.so", content)
 
         (ROOT / ".build").mkdir(exist_ok=True)
@@ -46,6 +48,11 @@ class RadvPackageTests(unittest.TestCase):
             driver = temp / "build/src/amd/vulkan/libvulkan_radeon.so"
             driver.parent.mkdir(parents=True)
             driver.write_text("test driver\n")
+            driver_i686 = temp / "build-i686/src/amd/vulkan/libvulkan_radeon.so"
+            driver_i686.parent.mkdir(parents=True)
+            driver_i686.write_text("test 32-bit driver\n")
+            pkgconfig_i686 = temp / "pkgconfig-i686"
+            pkgconfig_i686.mkdir()
             generated_manifest = driver.parent / "radeon_devenv_icd.x86_64.json"
             generated_manifest.write_text(json.dumps({
                 "ICD": {"api_version": "1.4.test", "library_path": str(driver)},
@@ -63,6 +70,8 @@ class RadvPackageTests(unittest.TestCase):
                 "PATH": f"{fake_bin}:{env['PATH']}",
                 "TM2119_MESA_SOURCE": str(temp / "source"),
                 "TM2119_MESA_BUILD": str(temp / "build"),
+                "TM2119_MESA_BUILD_I686": str(temp / "build-i686"),
+                "TM2119_PKG_CONFIG_I686": str(pkgconfig_i686),
                 "DESTDIR": str(stage),
             })
             result = subprocess.run([str(SCRIPT)], env=env, text=True, capture_output=True)
@@ -71,6 +80,10 @@ class RadvPackageTests(unittest.TestCase):
             self.assertEqual(
                 (stage / "usr/local/lib/tm2119-power/mesa/libvulkan_radeon.so").read_text(),
                 "test driver\n",
+            )
+            self.assertEqual(
+                (stage / "usr/local/lib/tm2119-power/mesa/i686/libvulkan_radeon.so").read_text(),
+                "test 32-bit driver\n",
             )
             self.assertTrue((stage / "usr/local/bin/tm2119-cu-fix").is_file())
             self.assertFalse((stage / "etc/environment.d/90-tm2119-radv.conf").exists())
