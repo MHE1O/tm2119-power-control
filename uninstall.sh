@@ -78,6 +78,56 @@ else
     RESTORE_FAILED=1
 fi
 
+ACPI_DKMS_NAME=tm2119_acpi_call
+ACPI_DKMS_VERSION=1.2.2
+ACPI_DKMS_TREE=/var/lib/dkms
+ACPI_SOURCE_DIR="/usr/src/${ACPI_DKMS_NAME}-${ACPI_DKMS_VERSION}"
+ACPI_PROVISION_HELPER=/usr/local/bin/tm2119-acpi-provision
+FALLBACK_ACPI_KO=/usr/local/lib/tm2119-power/acpi_call.ko
+ACPI_CLEANUP_FAILED=0
+
+# Remove the utility's own DKMS registration. Missing dkms or an already
+# absent registration is tolerated; a failed removal preserves recovery state.
+if dkms_registration_exists "$ACPI_DKMS_NAME" "$ACPI_DKMS_VERSION"; then
+    if ! dkms remove -m "$ACPI_DKMS_NAME" -v "$ACPI_DKMS_VERSION" --all; then
+        echo "Error: failed to remove DKMS registration $ACPI_DKMS_NAME/$ACPI_DKMS_VERSION; preserving ACPI recovery state for retry" >&2
+        RESTORE_FAILED=1
+        ACPI_CLEANUP_FAILED=1
+    fi
+fi
+
+OTHER_PROVIDER="$(acpi_managed_provider || true)"
+OTHER_PROVIDER_MODULE=
+if [ -n "$OTHER_PROVIDER" ]; then
+    OTHER_PROVIDER_MODULE="$(acpi_provider_module_path || true)"
+fi
+
+# Remove every recorded legacy acpi_call.ko path, leaving module files owned by
+# another managed provider intact. Skip legacy cleanup when own DKMS removal
+# failed so recorded module paths remain available for retry.
+if [ "$ACPI_CLEANUP_FAILED" -eq 0 ]; then
+    while IFS= read -r MODULE; do
+        case "$MODULE" in
+            /lib/modules/*/extra/acpi_call.ko) ;;
+            *) continue ;;
+        esac
+        if [ -n "$OTHER_PROVIDER" ] && \
+            acpi_module_is_provider_owned "$MODULE" "$OTHER_PROVIDER" "$OTHER_PROVIDER_MODULE"; then
+            continue
+        fi
+        if [ -e "$MODULE" ]; then
+            rm -f "$MODULE" 2>/dev/null || true
+            if [ -e "$MODULE" ]; then
+                echo "Error: failed to remove legacy acpi_call module $MODULE; preserving ACPI recovery state for retry" >&2
+                RESTORE_FAILED=1
+                ACPI_CLEANUP_FAILED=1
+            fi
+        fi
+        MODULE_KERNEL="$(basename "$(dirname "$(dirname "$MODULE")")")"
+        depmod -a "$MODULE_KERNEL" 2>/dev/null || true
+    done < <(read_acpi_modules "$STATE_DIR")
+fi
+
 # Remove installed system integration files. Recovery artifacts are removed
 # only after all restorations have been verified.
 systemctl disable tm2119-power-profile.service 2>/dev/null || true
@@ -95,22 +145,15 @@ rm -f /etc/environment.d/90-tm2119-radv.conf /etc/profile.d/tm2119-radv.sh
 rm -f /usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json
 rm -rf /usr/local/share/tm2119
 
-# Remove every recorded custom ACPI kernel module, including older kernels.
-while IFS= read -r MODULE; do
-    case "$MODULE" in
-        /lib/modules/*/extra/acpi_call.ko)
-            rm -f "$MODULE"
-            KERNEL="$(basename "$(dirname "$(dirname "$MODULE")")")"
-            depmod -a "$KERNEL" 2>/dev/null || true
-            ;;
-    esac
-done < <(read_acpi_modules "$STATE_DIR")
-
 if [ "$RESTORE_FAILED" -eq 0 ]; then
     rm -rf "$POLICY_DIR" /run/tm2119-power
     rm -rf /usr/local/lib/tm2119-power/mesa
+    rm -f "$FALLBACK_ACPI_KO"
     rm -rf /usr/local/lib/tm2119-power
     rm -f /usr/local/bin/tm2119-cu-fix
+    rm -f "$ACPI_PROVISION_HELPER"
+    rm -rf "$ACPI_SOURCE_DIR"
+    rm -rf "$ACPI_DKMS_TREE/$ACPI_DKMS_NAME/$ACPI_DKMS_VERSION"
     rm -rf "$STATE_DIR"
 else
     # Migration may have deleted its own files after a successful partial

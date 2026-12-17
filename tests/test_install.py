@@ -28,10 +28,33 @@ class ServiceUnitTests(unittest.TestCase):
         patch = (ROOT / "patches/mesa-rembrandt-empty-sa-ps-cu-mask.patch").read_text()
 
         self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertIn("ExecStartPre=/usr/local/bin/tm2119-acpi-provision", service)
+        self.assertLess(
+            service.index("ExecStartPre=/usr/local/bin/tm2119-acpi-provision"),
+            service.index("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix"),
+        )
         self.assertIn("build-install-radv-rembrandt.sh", install)
         self.assertNotIn("tm2119-cu-fix restore", install)
         self.assertIn("cu_mask[se][sa]", patch)
         self.assertIn("return ~0u", patch)
+
+    def test_ensure_acpi_reports_missing_module_without_legacy_insmod(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            aml = Path(temporary) / "tm2119-runtime.aml"
+            aml.write_bytes(b"AML")
+            backend = SystemBackend(aml_path=aml)
+            with patch("tm2119_power.system.ACPI_CALL") as acpi_call, \
+                patch("tm2119_power.system.ACPI_TABLE") as table, \
+                patch("tm2119_power.system.subprocess.run") as run:
+                acpi_call.exists.return_value = False
+                table.exists.return_value = False
+                with self.assertRaises(RuntimeError) as caught:
+                    backend.ensure_acpi()
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertIn(["modprobe", "acpi_call"], commands)
+                self.assertFalse(any(command[0] == "insmod" for command in commands))
+                self.assertIn("tm2119-acpi-provision", str(caught.exception))
+                self.assertFalse(table.mkdir.called)
 
     def test_ppd_patch_does_not_write_the_unsupported_boost_switch(self):
         patch = (ROOT / "patches/power-profiles-daemon-tm2119.patch").read_text()
@@ -234,14 +257,18 @@ class ShellHelperTests(unittest.TestCase):
 
 
 class AcpiInstallWiringTests(unittest.TestCase):
-    def test_install_preserves_and_records_fallback_acpi_module(self):
+    def test_install_wires_dkms_provisioning_and_helper(self):
         install = (ROOT / "install.sh").read_text()
-        self.assertNotIn("rm -f /usr/local/lib/tm2119-power/acpi_call.ko", install)
-        self.assertIn(
-            "FALLBACK_ACPI_KO=/usr/local/lib/tm2119-power/acpi_call.ko", install
-        )
-        self.assertIn('record_acpi_module "$STATE_DIR"', install)
-        self.assertIn('if [ ! -f "$FALLBACK_ACPI_KO" ]', install)
+        self.assertIn("ACPI_DKMS_NAME=tm2119_acpi_call", install)
+        self.assertIn("ACPI_DKMS_VERSION=1.2.2", install)
+        self.assertIn('ACPI_SOURCE_DIR="/usr/src/${ACPI_DKMS_NAME}-${ACPI_DKMS_VERSION}"', install)
+        self.assertIn('"$ROOT/acpi-call/acpi_call.c" "$ROOT/acpi-call/Makefile"', install)
+        self.assertIn('"$ROOT/acpi-call/dkms.conf"', install)
+        self.assertIn('"$ROOT/scripts/tm2119-acpi-provision.sh"', install)
+        self.assertIn('dkms add -m "$ACPI_DKMS_NAME" -v "$ACPI_DKMS_VERSION"', install)
+        self.assertIn('rm -f "$FALLBACK_ACPI_KO"', install)
+        self.assertNotIn('make -C "$ACPI_BUILD"', install)
+        self.assertNotIn("FALLBACK_ACPI_KO=/usr/local/lib/tm2119-power/acpi_call.ko\nACPI_MODULE_INFO", install)
 
     def test_uninstall_removes_all_modules_and_aml_before_table_rmdir(self):
         uninstall = (ROOT / "uninstall.sh").read_text()
@@ -318,11 +345,16 @@ class UninstallScriptHarness(unittest.TestCase):
         self.migration_log = self.root / "migration.log"
         self.runuser_log = self.root / "runuser.log"
         self.depmod_log = self.root / "depmod.log"
+        self.dkms_state = self.root / "dkms-state"
+        self.dkms_state.mkdir()
         self.desktop_home = self.sysroot / "home/deskuser"
         self.other_home = self.sysroot / "home/otheruser"
         self.state_dir = self.sysroot / "var/lib/tm2119-power"
         self.policy_dir = self.sysroot / "etc/tm2119-power"
         self.helper = self.sysroot / "usr/local/bin/tm2119-cu-fix"
+        self.provision_helper = self.sysroot / "usr/local/bin/tm2119-acpi-provision"
+        self.acpi_source = self.sysroot / "usr/src/tm2119_acpi_call-1.2.2"
+        self.dkms_tree = self.sysroot / "var/lib/dkms"
         self.payload_dir = self.sysroot / "usr/local/lib/tm2119-power/mesa"
         self.fallback = self.sysroot / "usr/local/lib/tm2119-power/acpi_call.ko"
         self._write_fakes()
@@ -335,6 +367,8 @@ class UninstallScriptHarness(unittest.TestCase):
             ("/etc/", f"{self.sysroot / 'etc'}/"),
             ("/usr/local/", f"{self.sysroot / 'usr/local'}/"),
             ("/usr/share/", f"{self.sysroot / 'usr/share'}/"),
+            ("/usr/src/", f"{self.sysroot / 'usr/src'}/"),
+            ("/var/lib/dkms", str(self.dkms_tree)),
             ("/run/tm2119-power", str(self.sysroot / "run/tm2119-power")),
             ("/sys/kernel/config", str(self.sysroot / "sys/kernel/config")),
             ("/lib/modules/", f"{self.sysroot / 'lib/modules'}/"),
@@ -406,6 +440,79 @@ class UninstallScriptHarness(unittest.TestCase):
             f'printf "cu-fix %s\\n" "$*" >> "{self.command_log}"\n'
             'exit "${FAKE_RADV_RC:-0}"\n',
         )
+        _write_executable(
+            self.bin / "dkms",
+            "#!/bin/sh\n"
+            f'printf "dkms %s\\n" "$*" >> "{self.command_log}"\n'
+            f'state="{self.dkms_state}"\n'
+            'action="$1"; shift\n'
+            'module=; version=; kernel=\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '    case "$1" in\n'
+            '        -m) module="$2"; shift 2 ;;\n'
+            '        -v) version="$2"; shift 2 ;;\n'
+            '        -k) kernel="$2"; shift 2 ;;\n'
+            '        *) shift ;;\n'
+            '    esac\n'
+            'done\n'
+            'case "$action" in\n'
+            "    status)\n"
+            '        if [ -z "$module" ]; then\n'
+            '            if [ -n "${FAKE_OTHER_DKMS_STATUS:-}" ]; then printf "%s\\n" "$FAKE_OTHER_DKMS_STATUS"; fi\n'
+            '        elif [ "$module" = tm2119_acpi_call ] && [ -f "$state/registered" ]; then\n'
+            '            if [ -f "$state/installed-${kernel:-6.8.0-test}" ]; then\n'
+            '                echo "tm2119_acpi_call/1.2.2, ${kernel:-6.8.0-test}, x86_64: installed"\n'
+            '            else\n'
+            '                echo "tm2119_acpi_call/1.2.2, ${kernel:-6.8.0-test}, x86_64: built"\n'
+            '            fi\n'
+            '        fi\n'
+            '        exit 0 ;;\n'
+            "    add)\n"
+            '        : > "$state/registered"; exit 0 ;;\n'
+            "    build)\n"
+            '        : > "$state/built-${kernel:-6.8.0-test}"; exit 0 ;;\n'
+            "    install)\n"
+            '        if [ "${FAKE_DKMS_INSTALL_RC:-0}" != 0 ]; then exit "${FAKE_DKMS_INSTALL_RC}"; fi\n'
+            '        : > "$state/installed-${kernel:-6.8.0-test}"; exit 0 ;;\n'
+            "    remove)\n"
+            '        if [ "${FAKE_DKMS_REMOVE_RC:-0}" != 0 ]; then echo "dkms remove failed" >&2; exit "${FAKE_DKMS_REMOVE_RC}"; fi\n'
+            '        rm -f "$state/registered" "$state"/installed-*; exit 0 ;;\n'
+            "esac\n"
+            "exit 0\n",
+        )
+        _write_executable(
+            self.bin / "rpm",
+            "#!/bin/sh\n"
+            f'printf "rpm %s\\n" "$*" >> "{self.command_log}"\n'
+            'case "$1" in\n'
+            "    -q)\n"
+            '        for package in ${FAKE_RPM_INSTALLED:-}; do\n'
+            '            for arg in "$@"; do [ "$arg" = "$package" ] && exit 0; done\n'
+            '        done\n'
+            "        exit 1 ;;\n"
+            "    -qf)\n"
+            '        if [ -n "${FAKE_RPM_OWNER:-}" ]; then echo "$FAKE_RPM_OWNER"; exit 0; fi\n'
+            "        exit 1 ;;\n"
+            "esac\n"
+            "exit 1\n",
+        )
+        _write_executable(
+            self.bin / "modinfo",
+            "#!/bin/sh\n"
+            f'printf "modinfo %s\\n" "$*" >> "{self.command_log}"\n'
+            'if [ -n "${FAKE_MODINFO_PATH:-}" ]; then echo "$FAKE_MODINFO_PATH"; exit 0; fi\n'
+            "exit 1\n",
+        )
+        _write_executable(
+            self.bin / "rm",
+            "#!/bin/sh\n"
+            'for arg in "$@"; do\n'
+            '    if [ -n "${FAKE_RM_FAIL_PATH:-}" ] && [ "$arg" = "$FAKE_RM_FAIL_PATH" ]; then\n'
+            "        exit 1\n"
+            "    fi\n"
+            "done\n"
+            f'exec "{shutil.which("rm")}" "$@"\n',
+        )
 
     def prepare_install(self, desktop_user="deskuser"):
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -432,7 +539,7 @@ class UninstallScriptHarness(unittest.TestCase):
         (extension / "extension.js").write_text("// osd\n")
 
     def run_uninstall(self, *, sudo_user="", radv_rc=0, migration_rc=0,
-                      migration_delete=False):
+                      migration_delete=False, dkms_remove_rc=0, extra_env=None):
         env = {
             **os.environ,
             "PATH": f"{self.bin}:/usr/bin:/bin",
@@ -444,10 +551,13 @@ class UninstallScriptHarness(unittest.TestCase):
             "FAKE_RADV_RC": str(radv_rc),
             "FAKE_MIGRATION_RC": str(migration_rc),
             "FAKE_MIGRATION_DELETE": "1" if migration_delete else "0",
+            "FAKE_DKMS_REMOVE_RC": str(dkms_remove_rc),
             "FAKE_POLICY_CONF": str(self.policy_dir / "policy.conf"),
             "FAKE_RUNTIME_STATE": str(self.state_dir / "runtime-state.json"),
             "FAKE_CONFLICT_STATE": str(self.state_dir / "conflict-state.json"),
         }
+        if extra_env:
+            env.update({key: str(value) for key, value in extra_env.items()})
         return subprocess.run(
             ["/bin/bash", str(self.repo / "uninstall.sh")],
             env=env, capture_output=True, text=True,
@@ -530,6 +640,117 @@ class UninstallScriptHarness(unittest.TestCase):
         )
         self.assertIn("runuser -u deskuser", self.runuser_log.read_text())
 
+    def prepare_acpi_recovery_artifacts(self):
+        self.provision_helper.parent.mkdir(parents=True, exist_ok=True)
+        self.provision_helper.write_text("#!/bin/sh\nexit 0\n")
+        self.provision_helper.chmod(0o755)
+        self.acpi_source.mkdir(parents=True, exist_ok=True)
+        (self.acpi_source / "dkms.conf").write_text('PACKAGE_NAME="tm2119_acpi_call"\n')
+        (self.dkms_tree / "tm2119_acpi_call/1.2.2").mkdir(parents=True, exist_ok=True)
+
+    def test_removes_own_dkms_source_helper_and_preserves_reused_provider(self):
+        self.prepare_install()
+        self.prepare_acpi_recovery_artifacts()
+        (self.dkms_state / "registered").write_text("")
+        (self.dkms_state / "installed-6.8.0-test").write_text("")
+        legacy = self.sysroot / "lib/modules/6.9.0-test/extra/acpi_call.ko"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("legacy")
+        provider = self.sysroot / "lib/modules/6.8.0-test/updates/dkms/acpi_call.ko"
+        provider.parent.mkdir(parents=True, exist_ok=True)
+        provider.write_text("provider")
+        (self.state_dir / "acpi-call-modules").write_text(
+            f"{legacy}\n{provider}\n"
+        )
+
+        result = self.run_uninstall(extra_env={
+            "FAKE_OTHER_DKMS_STATUS": "acpi-call/0.1, 6.8.0-test, x86_64: installed",
+            "FAKE_MODINFO_PATH": str(provider),
+        })
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self.command_log.read_text()
+        self.assertIn(
+            "dkms remove -m tm2119_acpi_call -v 1.2.2 --all", log
+        )
+        self.assertFalse(legacy.exists())
+        self.assertTrue(provider.exists())
+        self.assertFalse(self.acpi_source.exists())
+        self.assertFalse(self.provision_helper.exists())
+        self.assertFalse(self.fallback.exists())
+        self.assertFalse(self.state_dir.exists())
+        self.assertFalse((self.dkms_tree / "tm2119_acpi_call/1.2.2").exists())
+
+    def test_dkms_remove_failure_preserves_recovery_state_and_retry_succeeds(self):
+        self.prepare_install()
+        self.prepare_acpi_recovery_artifacts()
+        (self.dkms_state / "registered").write_text("")
+        module = self.sysroot / "lib/modules/6.8.0-test/extra/acpi_call.ko"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("ko")
+        (self.state_dir / "acpi-call-modules").write_text(str(module) + "\n")
+
+        result = self.run_uninstall(dkms_remove_rc=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Error:", result.stderr)
+        self.assertIn("DKMS registration", result.stderr)
+        self.assertTrue(module.exists())
+        self.assertTrue(self.acpi_source.exists())
+        self.assertTrue(self.provision_helper.exists())
+        self.assertTrue((self.state_dir / "acpi-call-modules").exists())
+        self.assertTrue(self.fallback.exists())
+
+        result = self.run_uninstall(dkms_remove_rc=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(module.exists())
+        self.assertFalse(self.acpi_source.exists())
+        self.assertFalse(self.provision_helper.exists())
+        self.assertFalse(self.state_dir.exists())
+        self.assertFalse(self.fallback.exists())
+
+    def test_legacy_module_cleanup_failure_preserves_state_and_retry_succeeds(self):
+        self.prepare_install()
+        self.prepare_acpi_recovery_artifacts()
+        module = self.sysroot / "lib/modules/6.8.0-test/extra/acpi_call.ko"
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("ko")
+        (self.state_dir / "acpi-call-modules").write_text(str(module) + "\n")
+
+        result = self.run_uninstall(extra_env={"FAKE_RM_FAIL_PATH": str(module)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("failed to remove legacy acpi_call module", result.stderr)
+        self.assertTrue(module.exists())
+        self.assertTrue(self.acpi_source.exists())
+        self.assertTrue(self.provision_helper.exists())
+        self.assertTrue((self.state_dir / "acpi-call-modules").exists())
+
+        result = self.run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(module.exists())
+        self.assertFalse(self.acpi_source.exists())
+        self.assertFalse(self.provision_helper.exists())
+        self.assertFalse(self.state_dir.exists())
+
+    def test_radv_failure_preserves_acpi_source_and_helper_for_retry(self):
+        self.prepare_install()
+        self.prepare_acpi_recovery_artifacts()
+        result = self.run_uninstall(radv_rc=1, migration_rc=0, migration_delete=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.acpi_source.exists())
+        self.assertTrue(self.provision_helper.exists())
+        self.assertTrue(self.fallback.exists())
+        result = self.run_uninstall(radv_rc=0, migration_rc=0, migration_delete=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.acpi_source.exists())
+        self.assertFalse(self.provision_helper.exists())
+        self.assertFalse(self.fallback.exists())
+
+    def test_repeat_uninstall_is_idempotent_without_dkms_registration(self):
+        self.prepare_install()
+        first = self.run_uninstall()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.run_uninstall()
+        self.assertEqual(second.returncode, 0, second.stderr)
+
     def test_removes_every_recorded_acpi_module_and_table_aml(self):
         self.prepare_install()
         modules = [
@@ -559,6 +780,412 @@ class UninstallScriptHarness(unittest.TestCase):
             self.assertIn(kernel, depmod)
         self.assertFalse((table / "aml").exists())
         self.assertFalse(table.exists())
+
+
+class InstallScriptHarness(unittest.TestCase):
+    KERNEL = "6.8.0-test"
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.sysroot = self.root / "sysroot"
+        self.bin = self.root / "bin"
+        self.bin.mkdir(parents=True)
+        self.command_log = self.root / "commands.log"
+        self.desktop_home = self.sysroot / "home/deskuser"
+        self.state_dir = self.sysroot / "var/lib/tm2119-power"
+        self.policy_dir = self.sysroot / "etc/tm2119-power"
+        self.lib_modules = self.sysroot / "lib/modules"
+        (self.lib_modules / self.KERNEL / "build").mkdir(parents=True)
+        self.dkms_tree = self.sysroot / "var/lib/dkms"
+        self.usr_src = self.sysroot / "usr/src"
+        self.source_dir = self.usr_src / "tm2119_acpi_call-1.2.2"
+        self.fallback = self.sysroot / "usr/local/lib/tm2119-power/acpi_call.ko"
+        self.provision_helper = self.sysroot / "usr/local/bin/tm2119-acpi-provision"
+        self.dkms_state = self.root / "dkms-state"
+        self.dkms_state.mkdir()
+        self.board = self.root / "board_name"
+        self.board.write_text("TM2119\n")
+        (self.sysroot / "etc/modules-load.d").mkdir(parents=True)
+        self._write_fakes()
+        self._write_repo()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def _fake_logger(self, name, body=""):
+        _write_executable(
+            self.bin / name,
+            "#!/bin/sh\n"
+            f'{{ printf "{name}"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            f"{body}\nexit 0\n",
+        )
+
+    def _write_fakes(self):
+        _write_executable(
+            self.bin / "id",
+            "#!/bin/sh\n"
+            'if [ "$1" = "-u" ]; then\n'
+            '    if [ -n "${2:-}" ]; then echo 1000; else echo 0; fi\n'
+            "    exit 0\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        _write_executable(self.bin / "logname", "#!/bin/sh\nexit 1\n")
+        _write_executable(
+            self.bin / "getent",
+            "#!/bin/sh\n"
+            'if [ "$1" = "passwd" ] && [ "$2" = "deskuser" ]; then\n'
+            f'    echo "deskuser:x:1000:1000::{self.desktop_home}:/bin/bash"; exit 0\n'
+            "fi\n"
+            "exit 2\n",
+        )
+        _write_executable(
+            self.bin / "uname",
+            "#!/bin/sh\n"
+            f'if [ "$1" = "-r" ]; then echo "{self.KERNEL}"; exit 0; fi\n'
+            "echo Linux\n",
+        )
+        for manager in ("pacman", "dnf", "apt-get", "apt-cache"):
+            self._fake_logger(manager)
+        _write_executable(
+            self.bin / "iasl",
+            "#!/bin/sh\n"
+            f'{{ printf "iasl"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            'prev=\n'
+            'for arg in "$@"; do\n'
+            '    if [ "$prev" = "-p" ]; then : > "${arg}.aml"; fi\n'
+            '    prev="$arg"\n'
+            "done\n"
+            "exit 0\n",
+        )
+        _write_executable(
+            self.bin / "dkms",
+            "#!/bin/sh\n"
+            f'{{ printf "dkms"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            f'state="{self.dkms_state}"\n'
+            'action="$1"; shift\n'
+            'module=; version=; kernel=\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            '    case "$1" in\n'
+            '        -m) module="$2"; shift 2 ;;\n'
+            '        -v) version="$2"; shift 2 ;;\n'
+            '        -k) kernel="$2"; shift 2 ;;\n'
+            '        *) shift ;;\n'
+            '    esac\n'
+            'done\n'
+            'case "$action" in\n'
+            "    status)\n"
+            '        if [ -z "$module" ]; then\n'
+            '            if [ -n "${FAKE_OTHER_DKMS_STATUS:-}" ]; then printf "%s\\n" "$FAKE_OTHER_DKMS_STATUS"; fi\n'
+            '        elif [ "$module" = tm2119_acpi_call ] && [ -f "$state/registered" ]; then\n'
+            '            k="${kernel:-${FAKE_KERNEL:-6.8.0-test}}"\n'
+            '            if [ -f "$state/installed-$k" ]; then\n'
+            '                echo "tm2119_acpi_call/1.2.2, $k, x86_64: installed"\n'
+            '            else\n'
+            '                echo "tm2119_acpi_call/1.2.2, $k, x86_64: built"\n'
+            '            fi\n'
+            '        fi\n'
+            '        exit 0 ;;\n'
+            "    add)\n"
+            '        : > "$state/registered"; exit 0 ;;\n'
+            "    build)\n"
+            '        if [ "${FAKE_DKMS_BUILD_RC:-0}" != 0 ]; then exit "${FAKE_DKMS_BUILD_RC}"; fi\n'
+            '        : > "$state/built-${kernel:-${FAKE_KERNEL:-6.8.0-test}}"; exit 0 ;;\n'
+            "    install)\n"
+            '        if [ -n "${FAKE_LEGACY_COLLISION_PATH:-}" ] && [ -e "$FAKE_LEGACY_COLLISION_PATH" ]; then\n'
+            '            echo "legacy module still present at DKMS destination" >&2; exit 9\n'
+            "        fi\n"
+            '        if [ "${FAKE_DKMS_INSTALL_RC:-0}" != 0 ]; then exit "${FAKE_DKMS_INSTALL_RC}"; fi\n'
+            '        : > "$state/installed-${kernel:-${FAKE_KERNEL:-6.8.0-test}}"; exit 0 ;;\n'
+            "    remove)\n"
+            '        if [ "${FAKE_DKMS_REMOVE_RC:-0}" != 0 ]; then exit "${FAKE_DKMS_REMOVE_RC}"; fi\n'
+            '        rm -f "$state/registered" "$state"/installed-*; exit 0 ;;\n'
+            "esac\n"
+            "exit 0\n",
+        )
+        _write_executable(
+            self.bin / "modprobe",
+            "#!/bin/sh\n"
+            f'{{ printf "modprobe"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            'if [ "$1" = "acpi_call" ]; then\n'
+            '    if [ "${FAKE_MODPROBE_RC:-0}" != 0 ]; then\n'
+            '        printf "%s\\n" "${FAKE_MODPROBE_ERR:-modprobe failed}" >&2\n'
+            '        exit "${FAKE_MODPROBE_RC}"\n'
+            "    fi\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        _write_executable(
+            self.bin / "modinfo",
+            "#!/bin/sh\n"
+            f'{{ printf "modinfo"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            'if [ -n "${FAKE_MODINFO_PATH:-}" ]; then echo "$FAKE_MODINFO_PATH"; exit 0; fi\n'
+            "exit 1\n",
+        )
+        _write_executable(
+            self.bin / "rpm",
+            "#!/bin/sh\n"
+            f'{{ printf "rpm"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            'case "$1" in\n'
+            "    -q)\n"
+            '        for package in ${FAKE_RPM_INSTALLED:-}; do\n'
+            '            for arg in "$@"; do [ "$arg" = "$package" ] && exit 0; done\n'
+            '        done\n'
+            "        exit 1 ;;\n"
+            "    -qf)\n"
+            '        if [ -n "${FAKE_RPM_OWNER:-}" ]; then echo "$FAKE_RPM_OWNER"; exit 0; fi\n'
+            "        exit 1 ;;\n"
+            "esac\n"
+            "exit 1\n",
+        )
+        _write_executable(
+            self.bin / "mokutil",
+            "#!/bin/sh\n"
+            f'{{ printf "mokutil"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            'if [ "$1" = "--sb-state" ]; then\n'
+            '    if [ "${FAKE_SB:-0}" = 1 ]; then echo "SecureBoot enabled"; else echo "SecureBoot disabled"; fi\n'
+            "    exit 0\n"
+            "fi\n"
+            'if [ "$1" = "--test-key" ]; then\n'
+            '    if [ "${FAKE_MOK_ENROLLED:-0}" = 1 ]; then echo "$2 is already enrolled"; else echo "$2 is not enrolled"; fi\n'
+            "    exit 0\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        self._fake_logger("depmod")
+        self._fake_logger("systemctl")
+        self._fake_logger("busctl")
+        self._fake_logger("runuser")
+        _write_executable(
+            self.bin / "powerprofilesctl",
+            "#!/bin/sh\n"
+            'if [ "$1" = "get" ]; then echo balanced; fi\n'
+            "exit 0\n",
+        )
+        _write_executable(self.bin / "sleep", "#!/bin/sh\nexit 0\n")
+        _write_executable(
+            self.bin / "fake-python3",
+            "#!/bin/sh\n"
+            f'{{ printf "python3"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            "exit 0\n",
+        )
+
+    def _write_repo(self):
+        self.repo = self.root / "repo"
+        (self.repo / "scripts").mkdir(parents=True)
+        (self.repo / "acpi-call").mkdir()
+        for name in ("acpi_call.c", "Makefile", "dkms.conf"):
+            shutil.copy(ROOT / "acpi-call" / name, self.repo / "acpi-call" / name)
+        replacements = (
+            ("/sys/class/dmi/id/board_name", str(self.board)),
+            ("/var/lib/tm2119-power", str(self.state_dir)),
+            ("/var/lib/dkms", str(self.dkms_tree)),
+            ("/usr/src", str(self.usr_src)),
+            ("/etc/", f"{self.sysroot / 'etc'}/"),
+            ("/usr/local/", f"{self.sysroot / 'usr/local'}/"),
+            ("/usr/share/", f"{self.sysroot / 'usr/share'}/"),
+            ("/run/tm2119-power", str(self.sysroot / "run/tm2119-power")),
+            ("/lib/modules/", f"{self.lib_modules}/"),
+            ("/usr/bin/python3", str(self.bin / "fake-python3")),
+        )
+        for source, name in (
+            (ROOT / "scripts/common.sh", "scripts/common.sh"),
+            (ROOT / "install.sh", "install.sh"),
+        ):
+            text = source.read_text()
+            for old, new in replacements:
+                text = text.replace(old, new)
+            (self.repo / name).write_text(text)
+        (self.repo / "scripts/tm2119-power-profile").write_text("#!/bin/sh\nexit 0\n")
+        shutil.copy(
+            ROOT / "scripts/tm2119-acpi-provision.sh",
+            self.repo / "scripts/tm2119-acpi-provision.sh",
+        )
+        for name in (
+            "install-power-osd.sh",
+            "build-install-power-profiles-daemon.sh",
+            "build-install-radv-rembrandt.sh",
+        ):
+            _write_executable(self.repo / "scripts" / name, "#!/bin/sh\nexit 0\n")
+        (self.repo / "acpi").mkdir()
+        (self.repo / "acpi/tm2119-runtime.dsl").write_text("DefinitionBlock {}\n")
+        (self.repo / "power/tm2119_power").mkdir(parents=True)
+        (self.repo / "power/tm2119_power/__init__.py").write_text("")
+        (self.repo / "modules-load").mkdir()
+        (self.repo / "modules-load/tm2119-power.conf").write_text("acpi_call\n")
+        (self.repo / "systemd").mkdir()
+        for name in (
+            "tm2119-power-profile.service",
+            "power-profiles-daemon.tm2119.conf",
+            "org.tm2119.PowerPolicy.conf",
+            "org.tm2119.power-policy.policy",
+            "50-tm2119-power-policy.rules.in",
+        ):
+            (self.repo / "systemd" / name).write_text("@DESKTOP_USER@\n")
+
+    def run_install(self, **env_overrides):
+        env = {
+            **os.environ,
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "SUDO_USER": "deskuser",
+            "FAKE_KERNEL": self.KERNEL,
+        }
+        env.update({key: str(value) for key, value in env_overrides.items()})
+        return subprocess.run(
+            ["/bin/bash", str(self.repo / "install.sh")],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+
+
+    def test_fresh_install_registers_dkms_removes_legacy_before_install_and_migrates_fallback(self):
+        legacy_running = self.lib_modules / self.KERNEL / "extra/acpi_call.ko"
+        legacy_older = self.lib_modules / "6.7.0-test/extra/acpi_call.ko"
+        legacy_recorded = self.lib_modules / "6.6.0-test/extra/acpi_call.ko"
+        for module in (legacy_running, legacy_older, legacy_recorded):
+            module.parent.mkdir(parents=True, exist_ok=True)
+            module.write_text("ko")
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "acpi-call-module").write_text(str(legacy_recorded) + "\n")
+        self.fallback.parent.mkdir(parents=True, exist_ok=True)
+        self.fallback.write_text("legacy fallback")
+
+        result = self.run_install(
+            FAKE_LEGACY_COLLISION_PATH=str(legacy_running),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for module in (legacy_running, legacy_older, legacy_recorded):
+            self.assertFalse(module.exists(), module)
+        self.assertFalse(self.fallback.exists())
+        for name in ("acpi_call.c", "Makefile", "dkms.conf"):
+            self.assertTrue((self.source_dir / name).is_file(), name)
+        self.assertTrue(self.provision_helper.is_file())
+        log = self.command_log.read_text()
+        self.assertIn("dkms [add] [-m] [tm2119_acpi_call] [-v] [1.2.2]", log)
+        self.assertIn(
+            f"dkms [build] [-m] [tm2119_acpi_call] [-v] [1.2.2] [-k] [{self.KERNEL}]",
+            log,
+        )
+        self.assertIn(
+            f"dkms [install] [-m] [tm2119_acpi_call] [-v] [1.2.2] [-k] [{self.KERNEL}]",
+            log,
+        )
+        self.assertIn("modprobe [acpi_call]", log)
+        self.assertIn("modprobe [acpi_configfs]", log)
+
+    def test_install_reuses_existing_dkms_provider_without_duplicate_registration(self):
+        provider = self.lib_modules / self.KERNEL / "updates/dkms/acpi_call.ko"
+        provider.parent.mkdir(parents=True, exist_ok=True)
+        provider.write_text("provider")
+        legacy = self.lib_modules / "6.7.0-test/extra/acpi_call.ko"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("legacy")
+        self.fallback.parent.mkdir(parents=True, exist_ok=True)
+        self.fallback.write_text("legacy fallback")
+
+        env = {
+            "FAKE_OTHER_DKMS_STATUS": f"acpi-call/0.1, {self.KERNEL}, x86_64: installed",
+            "FAKE_MODINFO_PATH": str(provider),
+        }
+        result = self.run_install(**env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Reusing existing managed acpi_call provider", result.stdout)
+        self.assertTrue(provider.is_file())
+        self.assertFalse(legacy.exists())
+        self.assertFalse(self.fallback.exists())
+        self.assertTrue((self.source_dir / "dkms.conf").is_file())
+        log = self.command_log.read_text()
+        self.assertNotIn("dkms [add] [-m] [tm2119_acpi_call]", log)
+        self.assertNotIn("dkms [build] [-m] [tm2119_acpi_call]", log)
+        self.assertNotIn("dkms [install] [-m] [tm2119_acpi_call]", log)
+
+        self.command_log.write_text("")
+        repeated = self.run_install(**env)
+        self.assertEqual(repeated.returncode, 0, repeated.stdout + repeated.stderr)
+        self.assertTrue(provider.is_file())
+        self.assertNotIn("dkms [add] [-m] [tm2119_acpi_call]", self.command_log.read_text())
+
+    def test_install_reuses_existing_akmods_provider_and_protects_module(self):
+        provider = self.lib_modules / self.KERNEL / "extra/acpi_call.ko"
+        provider.parent.mkdir(parents=True, exist_ok=True)
+        provider.write_text("akmods provider")
+        self.fallback.parent.mkdir(parents=True, exist_ok=True)
+        self.fallback.write_text("legacy fallback")
+
+        result = self.run_install(
+            FAKE_RPM_INSTALLED="kmod-acpi_call",
+            FAKE_RPM_OWNER="kmod-acpi_call-1.0",
+            FAKE_MODINFO_PATH=str(provider),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Reusing existing managed acpi_call provider", result.stdout)
+        self.assertTrue(provider.is_file())
+        self.assertFalse(self.fallback.exists())
+        self.assertTrue((self.source_dir / "dkms.conf").is_file())
+        log = self.command_log.read_text()
+        self.assertNotIn("dkms [add] [-m] [tm2119_acpi_call]", log)
+        self.assertNotIn("dkms [install] [-m] [tm2119_acpi_call]", log)
+
+    def test_provisioning_failure_keeps_fallback_copy(self):
+        self.fallback.parent.mkdir(parents=True, exist_ok=True)
+        self.fallback.write_text("legacy fallback")
+        result = self.run_install(FAKE_DKMS_INSTALL_RC=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Failed to install tm2119_acpi_call/1.2.2", result.stderr)
+        self.assertTrue(self.fallback.is_file())
+        self.assertTrue((self.source_dir / "dkms.conf").is_file())
+        self.assertIn(
+            f"dkms [install] [-m] [tm2119_acpi_call] [-v] [1.2.2] [-k] [{self.KERNEL}]",
+            self.command_log.read_text(),
+        )
+
+    def test_secure_boot_unenrolled_key_warns_and_continues(self):
+        self.dkms_tree.mkdir(parents=True, exist_ok=True)
+        mok_pub = self.dkms_tree / "mok.pub"
+        mok_pub.write_text("key")
+        result = self.run_install(
+            FAKE_MODPROBE_RC=1,
+            FAKE_MODPROBE_ERR="Key was rejected by service",
+            FAKE_SB=1,
+            FAKE_MOK_ENROLLED=0,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Warning:", result.stderr)
+        self.assertIn("mokutil --import", result.stderr)
+        self.assertIn(str(mok_pub), result.stderr)
+        self.assertIn("reboot", result.stderr)
+        self.assertIn("modprobe [acpi_call]", self.command_log.read_text())
+
+    def test_secure_boot_enrolled_key_still_fails_when_module_does_not_load(self):
+        self.dkms_tree.mkdir(parents=True, exist_ok=True)
+        (self.dkms_tree / "mok.pub").write_text("key")
+        result = self.run_install(
+            FAKE_MODPROBE_RC=1,
+            FAKE_SB=1,
+            FAKE_MOK_ENROLLED=1,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("acpi_call module is not available", result.stderr)
+
+    def test_repeat_install_is_idempotent_and_preserves_dkms_destination(self):
+        first = self.run_install()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        destination = self.lib_modules / self.KERNEL / "extra/acpi_call.ko"
+        self.assertFalse(destination.exists())
+        # Simulate the module installed by DKMS after the first run.
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text("dkms module")
+        self.command_log.write_text("")
+
+        second = self.run_install()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertTrue(destination.is_file())
+        log = self.command_log.read_text()
+        self.assertNotIn("dkms [add] [-m] [tm2119_acpi_call]", log)
+        self.assertNotIn("dkms [build] [-m] [tm2119_acpi_call]", log)
+        self.assertNotIn("dkms [install] [-m] [tm2119_acpi_call]", log)
+        self.assertTrue((self.source_dir / "dkms.conf").is_file())
+        self.assertTrue(self.provision_helper.is_file())
 
 
 if __name__ == "__main__":
