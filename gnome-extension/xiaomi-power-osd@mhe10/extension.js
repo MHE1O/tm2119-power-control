@@ -11,6 +11,10 @@ const INTERFACE_XML = `
       <arg type="s" name="profile" direction="in"/>
       <arg type="s" name="source" direction="in"/>
     </method>
+    <method name="ShowWarning">
+      <arg type="s" name="title" direction="in"/>
+      <arg type="s" name="body" direction="in"/>
+    </method>
   </interface>
 </node>`;
 
@@ -24,6 +28,7 @@ export default class Tm2119PowerOsdExtension extends Extension {
   enable() {
     this._exported = Gio.DBusExportedObject.wrapJSObject(INTERFACE_XML, {
       ShowProfile: (profile, _source) => this._showProfile(profile),
+      ShowWarning: (title, body) => this._showWarning(title, body),
     });
     this._exported.export(Gio.DBus.session, OBJECT_PATH);
   }
@@ -34,13 +39,21 @@ export default class Tm2119PowerOsdExtension extends Extension {
       return;
 
     const [title, iconName] = info;
+    this._showOsd(iconName, title, null);
+  }
+
+  _showWarning(title, body) {
+    this._showOsd('dialog-warning-symbolic', title, body ?? null);
+  }
+
+  _showOsd(iconName, title, body) {
     const icon = new Gio.ThemedIcon({name: iconName});
     const monitor = Main.layoutManager.primaryIndex;
     const osdWindowManager = Main.osdWindowManager;
     if (typeof osdWindowManager.showOne === 'function')
-      osdWindowManager.showOne(monitor, icon, title, null);
+      osdWindowManager.showOne(monitor, icon, title, body);
     else
-      osdWindowManager.show(monitor, icon, title, null);
+      osdWindowManager.show(monitor, icon, title, body);
   }
 
   disable() {

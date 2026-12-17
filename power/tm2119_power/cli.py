@@ -35,11 +35,13 @@ def main(argv=None):
     elif args.command == "apply":
         backend.apply_profile(args.profile)
     elif args.command == "set":
-        # The running service is the sole hardware writer; this avoids racing it.
-        backend.set_gnome_profile(args.profile)
+        # The running service is the sole hardware/policy writer; selecting
+        # through its D-Bus API records manual selections even when PPD would
+        # no-op on a matching effective profile.
+        backend.select_profile(args.profile)
     elif args.command == "cycle":
         profile = STNM_TO_PROFILE[next_stnm(backend.get_stnm())]
-        backend.set_gnome_profile(profile)
+        backend.select_profile(profile)
     elif args.command == "osd":
         backend.show_osd(args.profile, "Manual")
     return 0

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import subprocess
@@ -69,24 +70,40 @@ class CuFixTests(unittest.TestCase):
             )
             self.assertEqual(check.returncode, 0, check.stderr)
 
-    def test_restore_returns_to_the_latest_stock_driver(self):
+    def test_fix_rejects_unverified_distribution_update_without_overwriting_backup(self):
         with tempfile.TemporaryDirectory() as temporary:
             driver, _, backup, env = self.fixture(temporary)
             subprocess.run(["bash", str(SCRIPT), "fix"], env=env, check=True, capture_output=True)
             driver.write_text("updated stock driver\n")
-            subprocess.run(["bash", str(SCRIPT), "fix"], env=env, check=True, capture_output=True)
-            self.assertEqual(backup.read_text(), "updated stock driver\n")
 
             result = subprocess.run(
-                ["bash", str(SCRIPT), "restore"], env=env, text=True, capture_output=True
+                ["bash", str(SCRIPT), "fix"], env=env, text=True, capture_output=True
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
+            combined = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, combined)
+            self.assertIn("unverifiable", combined)
+            self.assertEqual(backup.read_text(), "stock driver\n")
             self.assertEqual(driver.read_text(), "updated stock driver\n")
 
     def run_script(self, command, env):
         return subprocess.run(
             ["bash", str(SCRIPT), command], env=env, text=True, capture_output=True
         )
+
+    def manifest_for(self, backup):
+        return backup.parent / "tm2119-cu-fix.manifest"
+
+    def manifest_entries(self, backup):
+        manifest = self.manifest_for(backup)
+        if not manifest.exists():
+            return {}
+        entries = {}
+        for line in manifest.read_text().splitlines():
+            if not line:
+                continue
+            path, digest = line.split("\t", 1)
+            entries[path] = digest
+        return entries
 
     def multi_fixture(self, temporary, with_i686_payload=True):
         """64-bit (ELF) + 32-bit drivers discovered via the scan-path override."""
@@ -228,6 +245,97 @@ class CuFixTests(unittest.TestCase):
         uninstall = (ROOT / "uninstall.sh").read_text()
         self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
         self.assertIn("/usr/local/bin/tm2119-cu-fix restore", uninstall)
+
+    def test_fix_payload_upgrade_preserves_stock_backup_and_updates_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env = self.fixture(temporary)
+            first = self.run_script("fix", env)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            old_hash = hashlib.sha256(patched.read_bytes()).hexdigest()
+            self.assertEqual(self.manifest_entries(backup), {str(driver): old_hash})
+
+            patched.write_text("upgraded patched driver\n")
+            new_hash = hashlib.sha256(patched.read_bytes()).hexdigest()
+            self.assertNotEqual(new_hash, old_hash)
+            second = self.run_script("fix", env)
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+            self.assertEqual(backup.read_text(), "stock driver\n")
+            self.assertEqual(driver.read_bytes(), patched.read_bytes())
+            self.assertEqual(self.manifest_entries(backup), {str(driver): new_hash})
+
+    def test_fix_unknown_driver_state_leaves_backup_and_driver_untouched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, _, backup, env = self.fixture(temporary)
+            backup.write_text("stock backup\n")
+            driver.write_text("unknown driver\n")
+            manifest = self.manifest_for(backup)
+            original_manifest = f"{driver}\t{'0' * 64}\n"
+            manifest.write_text(original_manifest)
+
+            result = self.run_script("fix", env)
+            combined = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, combined)
+            self.assertIn("unverifiable", combined)
+            self.assertEqual(backup.read_text(), "stock backup\n")
+            self.assertEqual(driver.read_text(), "unknown driver\n")
+            self.assertEqual(manifest.read_text(), original_manifest)
+
+    def test_restore_rolls_back_current_patched_driver_with_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env = self.fixture(temporary)
+            fixed = self.run_script("fix", env)
+            self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+            self.assertEqual(driver.read_bytes(), patched.read_bytes())
+
+            result = self.run_script("restore", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+            self.assertEqual(backup.read_text(), "stock driver\n")
+
+    def test_restore_rolls_back_older_recorded_patched_driver(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env = self.fixture(temporary)
+            fixed = self.run_script("fix", env)
+            self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+            patched.write_text("newer patched driver\n")
+            self.assertNotEqual(driver.read_bytes(), patched.read_bytes())
+
+            result = self.run_script("restore", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+            self.assertEqual(backup.read_text(), "stock driver\n")
+
+    def test_restore_missing_payload_with_recorded_patched_driver_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env = self.fixture(temporary)
+            fixed = self.run_script("fix", env)
+            self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+            patched.unlink()
+
+            result = self.run_script("restore", env)
+            combined = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, combined)
+            self.assertIn("cannot be verified", combined)
+            self.assertIn("patched payload missing", combined)
+            self.assertEqual(driver.read_text(), "patched driver\n")
+            self.assertEqual(backup.read_text(), "stock driver\n")
+
+    def test_restore_unknown_driver_hash_fails_without_claiming_stock(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, _, backup, env = self.fixture(temporary)
+            backup.write_text("stock backup\n")
+            driver.write_text("unknown driver\n")
+            manifest = self.manifest_for(backup)
+            manifest.write_text(f"{driver}\t{'1' * 64}\n")
+
+            result = self.run_script("restore", env)
+            combined = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, combined)
+            self.assertIn("unverifiable", combined)
+            self.assertIn("cannot be verified", combined)
+            self.assertNotIn("already in place", result.stdout)
+            self.assertEqual(driver.read_text(), "unknown driver\n")
+            self.assertEqual(backup.read_text(), "stock backup\n")
 
     def test_service_start_surfaces_missing_payload_failure(self):
         # Spec scenario "missing payload blocks service start loudly": the

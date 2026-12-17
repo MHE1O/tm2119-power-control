@@ -1,5 +1,5 @@
 [Unit]
-Description=TM2119 Fn+K and GNOME hardware power-profile synchronization
+Description=TM2119 automatic power policy, Fn+K, activity, and side-effect synchronization
 Wants=power-profiles-daemon.service
 After=power-profiles-daemon.service
 
@@ -11,6 +11,8 @@ ExecStartPre=/usr/local/bin/tm2119-cu-fix fix
 ExecStart=/usr/bin/python3 -m tm2119_power daemon
 Restart=on-failure
 RestartSec=2s
+KillSignal=SIGTERM
+TimeoutStopSec=15
 
 [Install]
 # power-profiles-daemon.service is ordered after multi-user.target, so this

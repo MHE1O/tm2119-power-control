@@ -1,0 +1,157 @@
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "power"))
+
+from tm2119_power.config import PolicyConfig
+from tm2119_power.status import format_policy_status
+
+
+class ReadmeConsistencyTests(unittest.TestCase):
+    def setUp(self):
+        self.readme = (ROOT / "README.md").read_text()
+
+    def test_documented_config_keys_and_defaults_match_loader(self):
+        defaults = PolicyConfig().to_dict()
+        for key, value in defaults.items():
+            self.assertIn(f"`{key}`", self.readme, f"README missing config key {key}")
+            # Check the configuration table row carries a matching default.
+            row = next(
+                (line for line in self.readme.splitlines()
+                 if line.startswith(f"| `{key}` |")),
+                None,
+            )
+            self.assertIsNotNone(row, f"README config table missing row for {key}")
+            if isinstance(value, bool):
+                default_text = "true" if value else "false"
+            elif isinstance(value, (list, tuple)):
+                default_text = "empty" if not value else ", ".join(value)
+            else:
+                default_text = str(value)
+            if default_text == "empty":
+                self.assertIn("empty", row, row)
+            else:
+                self.assertIn(f"`{default_text}`", row, row)
+
+    def test_readme_documents_required_behavior_and_commands(self):
+        required = (
+            "org.tm2119.PowerPolicy",
+            "SelectProfile",
+            "GetPolicy",
+            "SetPolicy",
+            "GetStatus",
+            "ShowWarning",
+            "ShowProfile",
+            "no desktop notifications",
+            "notify-send",
+            "app-gnome-steam-",
+            "app-flatpak-com.valvesoftware.Steam-",
+            "SteamLaunch AppId=",
+            "SteamAppId",
+            "SteamGameId",
+            "X-Flatpak",
+            "Inhibit(\"idle\")",
+            "idle/screensaver",
+            "gdctl",
+            "2880x1800@60.001",
+            "brightness_cap_enabled",
+            "/sys/class/backlight",
+            "046d:c52f",
+            "05e3:0749",
+            "343c:0000",
+            "/etc/systemd/system/xray-failover.timer.d/50-tm2119-battery.conf",
+            "OnUnitActiveSec=30s",
+            "amdgpu_dpm",
+            "amdgpu_panel_power",
+            "falcond.service",
+            "power-saver-profile-on-low-battery",
+            "50-tm2119-power-policy.rules",
+            "tm2119-power-profile status",
+            "tm2119-power-profile set",
+            "tm2119-power-profile cycle",
+            "tm2119-power-profile osd",
+            "automatic_policy",
+            "weak-adapter-protection",
+            "not migrated",
+            "uninstall.sh",
+        )
+        for needle in required:
+            self.assertIn(needle, self.readme, f"README missing {needle!r}")
+
+    def test_readme_sample_status_matches_formatter(self):
+        sample_match = re.search(r"```text\n(GNOME ActiveProfile:.*?)```", self.readme, re.S)
+        self.assertIsNotNone(sample_match)
+        line_text = sample_match.group(1).strip()
+        sample_lines = line_text.splitlines()
+        system = [line for line in sample_lines if line.startswith(
+            ("GNOME ActiveProfile:", "EC STNM:", "DPTC:", "CPU EPP:")
+        )]
+        policy_lines = [line for line in sample_lines if line not in system]
+        snapshot = {
+            "service_running": True,
+            "power_source": "battery",
+            "battery_percentage": 19.0,
+            "battery_state": "discharging",
+            "automatic_policy": True,
+            "base_profile": "balanced",
+            "effective_profile": "power-saver",
+            "active_policy_source": "low-battery",
+            "low_battery": {
+                "enabled": True,
+                "threshold": 20,
+                "active": True,
+                "warning_shown": False,
+                "manual_during_low_battery": False,
+                "pending_after_game": False,
+            },
+            "activity": {
+                "game_active": False,
+                "game_app_ids": [],
+                "performance_apps_active": False,
+                "performance_app_ids": [],
+                "inhibition_active": False,
+                "inhibition_enabled": True,
+            },
+            "holds": {"own": False, "external": []},
+            "side_effects": {
+                "refresh": {
+                    "enabled": True,
+                    "active": True,
+                    "target_mode": "2880x1800@60.001",
+                    "prior_mode": "2880x1800@90.001",
+                    "pending": False,
+                },
+                "brightness": {
+                    "enabled": False,
+                    "active": False,
+                    "percent": 80,
+                    "pending": False,
+                },
+                "usb": {
+                    "enabled": True,
+                    "active_devices": {"8-1.1": {"id": "046d:c52f"}},
+                    "pending": False,
+                },
+                "xray": {
+                    "enabled": True,
+                    "active": True,
+                    "interval_seconds": 30,
+                    "pending": False,
+                },
+                "amdgpu_dpm": {
+                    "supported": True,
+                    "toggle_enabled": True,
+                    "automatic_policy": True,
+                    "current_enabled": True,
+                    "prior_enabled": False,
+                },
+            },
+        }
+        self.assertEqual(policy_lines, format_policy_status(snapshot))
+
+
+if __name__ == "__main__":
+    unittest.main()

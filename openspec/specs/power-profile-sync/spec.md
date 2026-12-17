@@ -37,3 +37,12 @@ The daemon SHALL continue to detect firmware profile changes that arrive without
 
 - **WHEN** STNM differs from the last known profile while GNOME is unchanged, with no hotkey event handled in that cycle
 - **THEN** the daemon sets GNOME to the STNM profile, reapplies it, and shows its OSD
+
+### Requirement: Fn+K wait expires despite EC read errors
+
+A started Fn+K wait SHALL expire at its bounded deadline even when EC STNM reads raise errors. When the deadline passes, the daemon SHALL clear the pending wait, stop the hotkey poll timer, and resume EC-only polling.
+
+#### Scenario: STNM polling raises until after the deadline
+
+- **WHEN** a hotkey wait is active and `get_stnm()` raises repeatedly past the wait deadline
+- **THEN** the daemon clears the pending wait at the deadline, stops retrying for that hotkey event, and resumes EC polling

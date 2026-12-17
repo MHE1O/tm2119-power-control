@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>TM2119 Power Control</vendor>
+  <vendor_url>https://github.com/MHE1O/tm2119-power-control</vendor_url>
+  <action id="org.tm2119.power-policy.modify">
+    <description>Modify TM2119 power policy settings</description>
+    <message>Authentication is required to change TM2119 power policy settings</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

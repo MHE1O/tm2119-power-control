@@ -141,6 +141,66 @@ class SystemBackend:
         # powerprofilesctl is the supported command-line client for PPD's D-Bus API.
         subprocess.run(["powerprofilesctl", "set", profile], check=True, timeout=8)
 
+    @staticmethod
+    def _is_service_absent_error(error: Exception) -> bool:
+        names = []
+        name_getter = getattr(error, "get_dbus_name", None)
+        if callable(name_getter):
+            try:
+                names.append(name_getter())
+            except Exception:  # noqa: BLE001
+                pass
+        dbus_name = getattr(error, "dbus_name", None)
+        if dbus_name:
+            names.append(dbus_name)
+        absent_names = (
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+        )
+        if any(name in absent_names for name in names if name):
+            return True
+        text = str(error)
+        return any(name in text for name in absent_names)
+
+    def select_profile(self, profile: str) -> str:
+        """Record a manual selection through the daemon, else fall back to PPD."""
+        if profile not in PROFILES:
+            raise ValueError(f"unsupported power profile: {profile}")
+        try:
+            import dbus
+        except ImportError:
+            self.set_gnome_profile(profile)
+            return "ppd"
+
+        bus = dbus.SystemBus()
+        try:
+            has_daemon = bus.name_has_owner("org.tm2119.PowerPolicy")
+        except Exception as error:  # noqa: BLE001
+            if self._is_service_absent_error(error):
+                has_daemon = False
+            else:
+                raise
+        if not has_daemon:
+            self.set_gnome_profile(profile)
+            return "ppd"
+
+        try:
+            remote = bus.get_object(
+                "org.tm2119.PowerPolicy", "/org/tm2119/PowerPolicy"
+            )
+            interface = dbus.Interface(remote, "org.tm2119.PowerPolicy")
+            interface.SelectProfile(profile)
+        except Exception as error:  # noqa: BLE001
+            if self._is_service_absent_error(error):
+                LOG.debug(
+                    "Daemon disappeared during selection (%s); falling back to PPD",
+                    error,
+                )
+                self.set_gnome_profile(profile)
+                return "ppd"
+            raise
+        return "daemon"
+
     def sync_epp(self, profile: str) -> None:
         candidates = PROFILE_INFO[profile][3]
         # power-profiles-daemon already owns EPP and chooses balance_power
@@ -183,11 +243,11 @@ class SystemBackend:
         self.sync_epp(profile)
         LOG.info("Applied %s (HAC1 STNM=%d, DPTC=0)", profile, mode)
 
-    def show_osd(self, profile: str, source: str) -> None:
+    def _call_session_method(self, method: str, args: list[str]) -> None:
         command = [
             "gdbus", "call", "--session", "--dest", "org.gnome.Shell",
             "--object-path", "/org/tm2119/PowerProfile", "--method",
-            "org.tm2119.PowerProfile.ShowProfile", profile, source,
+            f"org.tm2119.PowerProfile.{method}", *args,
         ]
         for bus in glob.glob("/run/user/[0-9]*/bus"):
             runtime_dir = str(Path(bus).parent)
@@ -217,77 +277,25 @@ class SystemBackend:
                     subprocess.run(command, env=env, preexec_fn=demote, check=True, timeout=4,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError) as error:
-                LOG.warning("Could not display OSD for uid %d: %s", uid, error)
+                LOG.warning("Could not call %s for uid %d: %s", method, uid, error)
+
+    def show_osd(self, profile: str, source: str) -> None:
+        self._call_session_method("ShowProfile", [profile, source])
+
+    def show_warning(self, title: str, body: str) -> None:
+        # OSD-only notifications: the updated extension exposes ShowWarning;
+        # there is intentionally no desktop-notification fallback.
+        self._call_session_method("ShowWarning", [title, body])
 
     def daemon(self, poll_interval: float = 0.5) -> None:
-        import select
+        from .daemon_runtime import run_daemon
 
-        from . import ProfileController, STNM_TO_PROFILE
-        from .acpi_events import AcpiEventListener
-
-        controller = ProfileController(self)
-        self.ensure_acpi()
-        active = self.get_gnome_profile()
-        self.apply_profile(active)
-        last_gnome = active
-        last_stnm = PROFILE_TO_STNM[active]
-        try:
-            listener = AcpiEventListener()
-            LOG.info("Listening for Fn+K WMI event 0x16 and GNOME ActiveProfile")
-        except OSError as error:
-            listener = None
-            LOG.warning("ACPI events unavailable (%s); using EC state polling", error)
-
-        while True:
-            try:
-                handled_hotkey = False
-                if listener is not None:
-                    readable, _, _ = select.select([listener], [], [], poll_interval)
-                    if readable:
-                        for device_class, _bus_id, kind in listener.next_events():
-                            if device_class != "wmi" or kind != 0x20:
-                                continue
-                            event = self._acpi_integer(self.acpi(r"\_SB.PCI0.WMID.EVFN"))
-                            if event != 0x16:
-                                continue
-                            # _Q24 waits ~500 ms before HPTC updates STNM.
-                            # Poll until STNM actually changes (bounded);
-                            # a fixed sleep can read the old value and
-                            # re-apply/re-announce the current profile,
-                            # swallowing the press. On timeout with no
-                            # change, skip handling entirely and let the
-                            # change-guarded polling branch below continue.
-                            stnm = self.wait_for_stnm_change(last_stnm)
-                            if stnm is None:
-                                LOG.info(
-                                    "Fn+K event without an STNM change within %.1fs; ignoring",
-                                    HOTKEY_STNM_TIMEOUT_SECONDS,
-                                )
-                                continue
-                            controller.handle_hotkey(stnm)
-                            last_gnome = STNM_TO_PROFILE[stnm]
-                            last_stnm = stnm
-                            handled_hotkey = True
-                    if handled_hotkey:
-                        continue
-                else:
-                    time.sleep(poll_interval)
-
-                gnome = self.get_gnome_profile()
-                stnm = self.get_stnm()
-                if gnome != last_gnome:
-                    controller.handle_gnome_profile(gnome)
-                    last_gnome = gnome
-                    last_stnm = PROFILE_TO_STNM[gnome]
-                elif stnm != last_stnm:
-                    controller.handle_hotkey(stnm)
-                    last_gnome = STNM_TO_PROFILE[stnm]
-                    last_stnm = stnm
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                LOG.error("Profile synchronization failed: %s", error)
-                time.sleep(max(poll_interval, 2.0))
+        run_daemon(self)
 
     def status(self) -> str:
+        from .state import read_status_snapshot
+        from .status import format_full_status
+
         lines = [f"GNOME ActiveProfile: {self.get_gnome_profile()}"]
         lines.append(f"EC STNM: {self.get_stnm():#04x}")
         lines.append(f"DPTC: {self.get_dptc():#04x}")
@@ -299,4 +307,4 @@ class SystemBackend:
                 if value not in preferences:
                     preferences.append(value)
         lines.append("CPU EPP: " + (", ".join(preferences) if preferences else "unavailable"))
-        return "\n".join(lines)
+        return format_full_status(lines, read_status_snapshot())

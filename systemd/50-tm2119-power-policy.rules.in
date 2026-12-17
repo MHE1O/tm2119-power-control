@@ -1,0 +1,7 @@
+// Scope TM2119 power-policy changes to the installer's desktop user.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.tm2119.power-policy.modify" &&
+        subject.user == "@DESKTOP_USER@") {
+        return polkit.Result.YES;
+    }
+});
