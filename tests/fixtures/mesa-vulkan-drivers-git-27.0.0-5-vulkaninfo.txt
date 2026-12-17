@@ -1,0 +1,8 @@
+GPU0:
+    vendorID          = 0x1002
+    deviceID          = 0x1681
+Shader core info:
+    cu_mask[SE0][SA0] = 0x3f 	(6)	CU_EN = 0x3f
+    cu_mask[SE0][SA1] = 0x0 	(0)	CU_EN = 0x0
+    min_good_cu_per_sa = 6
+    max_sa_per_se = 2

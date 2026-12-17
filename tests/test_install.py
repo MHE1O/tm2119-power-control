@@ -22,16 +22,34 @@ class ServiceUnitTests(unittest.TestCase):
         self.assertIn("WantedBy=graphical.target", service)
         self.assertNotIn("WantedBy=multi-user.target", service)
 
-    def test_rembrandt_pixel_shader_cu_mask_fix_is_wired_in(self):
+    def test_rembrandt_fixed_distro_radv_provisioning_is_wired_in(self):
         service = (ROOT / "systemd/tm2119-power-profile.service").read_text()
         install = (ROOT / "install.sh").read_text()
-        patch = (ROOT / "patches/mesa-rembrandt-empty-sa-ps-cu-mask.patch").read_text()
 
         self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
-        self.assertIn("build-install-radv-rembrandt.sh", install)
+        self.assertIn('"$ROOT/scripts/provision-fixed-radv.sh"', install)
+        self.assertIn(
+            'install -m 0755 "$ROOT/scripts/tm2119-cu-fix.sh" /usr/local/bin/tm2119-cu-fix',
+            install,
+        )
+        self.assertNotIn("build-install-radv-rembrandt.sh", install)
+        self.assertNotIn("install_mesa_build_dependencies", install)
         self.assertNotIn("tm2119-cu-fix restore", install)
-        self.assertIn("cu_mask[se][sa]", patch)
-        self.assertIn("return ~0u", patch)
+        self.assertFalse((ROOT / "scripts/build-install-radv-rembrandt.sh").exists())
+        self.assertFalse((ROOT / "patches/mesa-rembrandt-empty-sa-ps-cu-mask.patch").exists())
+
+    def test_default_flow_has_no_manual_mesa_source_build_references(self):
+        for relative in (
+            "install.sh",
+            "uninstall.sh",
+            "scripts/common.sh",
+            "README.md",
+        ):
+            content = (ROOT / relative).read_text()
+            self.assertNotIn("build-install-radv-rembrandt", content, relative)
+            self.assertNotIn("mesa-rembrandt-empty-sa-ps-cu-mask", content, relative)
+            self.assertNotIn("TM2119_MESA_", content, relative)
+        self.assertNotIn("install_mesa_build_dependencies", (ROOT / "scripts/common.sh").read_text())
 
     def test_ppd_patch_does_not_write_the_unsupported_boost_switch(self):
         patch = (ROOT / "patches/power-profiles-daemon-tm2119.patch").read_text()
@@ -500,6 +518,192 @@ class UninstallScriptHarness(unittest.TestCase):
             self.fallback,
         ):
             self.assertTrue(path.exists(), path)
+
+    def test_uninstall_removes_legacy_overrides_and_payload_only_after_success(self):
+        self.prepare_install()
+        overrides = (
+            self.sysroot / "etc/environment.d/90-tm2119-radv.conf",
+            self.sysroot / "etc/profile.d/tm2119-radv.sh",
+            self.sysroot / "usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json",
+        )
+        for path in overrides:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("legacy override\n")
+        fixed_package_driver = self.sysroot / "usr/lib64/libvulkan_radeon.so"
+        fixed_package_driver.parent.mkdir(parents=True, exist_ok=True)
+        fixed_package_driver.write_text("fixed distribution driver\n")
+
+        failed = self.run_uninstall(radv_rc=1, migration_rc=0)
+        self.assertNotEqual(failed.returncode, 0)
+        for path in overrides:
+            self.assertTrue(path.exists(), path)
+        self.assertTrue(self.payload_dir.exists())
+        self.assertTrue(self.helper.exists())
+        self.assertTrue((self.state_dir / "backup/libvulkan_radeon.so.stock").exists())
+
+        result = self.run_uninstall(radv_rc=0, migration_rc=0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in overrides:
+            self.assertFalse(path.exists(), path)
+        self.assertFalse(self.payload_dir.exists())
+        self.assertFalse(self.helper.exists())
+        self.assertFalse(self.state_dir.exists())
+        self.assertEqual(fixed_package_driver.read_text(), "fixed distribution driver\n")
+        # Uninstall never swaps/removes distribution RADV packages.
+        self.assertNotIn("dnf", self.command_log.read_text())
+        self.assertNotIn("apt-get", self.command_log.read_text())
+        self.assertNotIn("pacman", self.command_log.read_text())
+
+    def write_cu_fix_helper(self, *, gpu_info, driver64, extra_env=None):
+        patched64 = self.payload_dir / "libvulkan_radeon.so"
+        backup64 = self.state_dir / "backup/libvulkan_radeon.so.stock"
+        env_lines = []
+        if not (extra_env and "TM2119_RADV_DRIVER_PATHS" in extra_env):
+            env_lines.extend([
+                f"TM2119_RADV_DRIVER={driver64}",
+                f"TM2119_RADV_PATCHED={patched64}",
+                f"TM2119_RADV_BACKUP={backup64}",
+            ])
+        env_lines += [
+            f"TM2119_RADV_PATCHED_DIR={self.payload_dir}",
+            f"TM2119_RADV_BACKUP_DIR={self.state_dir / 'backup'}",
+            f"TM2119_RADV_FIXED_MANIFEST={self.state_dir / 'fixed-radv.manifest'}",
+            f"TM2119_VULKANINFO={self.bin / 'vulkaninfo'}",
+        ]
+        for key, value in (extra_env or {}).items():
+            env_lines.append(f"{key}={value}")
+        quoted = " ".join(
+            '"%s"' % item.replace('"', '\"') for item in env_lines
+        )
+        self.helper.write_text(
+            "#!/bin/sh\nexec env " + quoted +
+            f' /bin/bash "{ROOT / "scripts/tm2119-cu-fix.sh"}" "$@"\n'
+        )
+        self.helper.chmod(0o755)
+        _write_executable(
+            self.bin / "vulkaninfo",
+            "#!/bin/sh\n"
+            "[ \"${RADV_DEBUG:-}\" = info ] || exit 0\n"
+            "cat >&2 <<'EOF'\n"
+            f"{gpu_info}EOF\n",
+        )
+
+    def test_uninstall_leaves_verified_fixed_driver_and_retires_legacy_state(self):
+        self.prepare_install()
+        fixed_driver = self.root / "drivers/libvulkan_radeon.so"
+        fixed_driver.parent.mkdir(parents=True)
+        fixed_driver.write_text("fixed distribution driver\n")
+        fixed_hash = __import__("hashlib").sha256(fixed_driver.read_bytes()).hexdigest()
+        (self.state_dir / "fixed-radv.manifest").write_text(
+            f"{fixed_driver}\t{fixed_hash}\n"
+        )
+        old_backup = self.state_dir / "backup/libvulkan_radeon.so.stock"
+        old_backup.write_text("pre-fix stock backup\n")
+        self.write_cu_fix_helper(
+            gpu_info=(
+                "GPU0:\n    vendorID = 0x1002\n    deviceID = 0x1681\n"
+                "    cu_mask[SE0][SA0] = 0x3f (6)\n"
+                "    cu_mask[SE0][SA1] = 0x0 (0)\n"
+                "    min_good_cu_per_sa = 2\n    max_sa_per_se = 2\n"
+            ),
+            driver64=fixed_driver,
+        )
+        result = self.run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(fixed_driver.read_text(), "fixed distribution driver\n")
+        self.assertFalse(old_backup.exists())
+        self.assertFalse(self.payload_dir.exists())
+        self.assertFalse(self.state_dir.exists())
+        self.assertFalse(self.helper.exists())
+
+    def test_uninstall_rolls_back_legacy_patched_driver_by_hash(self):
+        self.prepare_install()
+        legacy_driver = self.root / "drivers/libvulkan_radeon.so"
+        legacy_driver.parent.mkdir(parents=True)
+        legacy_driver.write_bytes((self.payload_dir / "libvulkan_radeon.so").read_bytes())
+        backup = self.state_dir / "backup/libvulkan_radeon.so.stock"
+        backup.write_text("stock distribution driver\n")
+        self.write_cu_fix_helper(
+            gpu_info=(
+                "GPU0:\n    vendorID = 0x1002\n    deviceID = 0x1681\n"
+                "    cu_mask[SE0][SA0] = 0x3f (6)\n"
+                "    cu_mask[SE0][SA1] = 0x0 (0)\n"
+                "    min_good_cu_per_sa = 2\n    max_sa_per_se = 2\n"
+            ),
+            driver64=legacy_driver,
+        )
+        result = self.run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(legacy_driver.read_text(), "stock distribution driver\n")
+        self.assertFalse(self.payload_dir.exists())
+        self.assertFalse(self.state_dir.exists())
+
+    def test_uninstall_handles_mixed_fixed_and_legacy_paths_independently(self):
+        self.prepare_install()
+        fixed_driver = self.root / "drivers64/libvulkan_radeon.so"
+        legacy_driver = self.root / "drivers32/libvulkan_radeon.so"
+        fixed_driver.parent.mkdir(parents=True)
+        legacy_driver.parent.mkdir(parents=True)
+        fixed_driver.write_text("fixed 64-bit distribution driver\n")
+        fixed_hash = __import__("hashlib").sha256(fixed_driver.read_bytes()).hexdigest()
+        (self.state_dir / "fixed-radv.manifest").write_text(
+            f"{fixed_driver}\t{fixed_hash}\n"
+        )
+        patched32 = self.payload_dir / "i686/libvulkan_radeon.so"
+        patched32.parent.mkdir(parents=True)
+        patched32.write_text("legacy patched 32-bit\n")
+        legacy_driver.write_text("legacy patched 32-bit\n")
+        backup32 = self.state_dir / "backup/libvulkan_radeon.so.stock.i686"
+        backup32.write_text("stock 32-bit driver\n")
+        self.write_cu_fix_helper(
+            gpu_info=(
+                "GPU0:\n    vendorID = 0x1002\n    deviceID = 0x1681\n"
+                "    cu_mask[SE0][SA0] = 0x3f (6)\n"
+                "    cu_mask[SE0][SA1] = 0x0 (0)\n"
+                "    min_good_cu_per_sa = 2\n    max_sa_per_se = 2\n"
+            ),
+            driver64=fixed_driver,
+            extra_env={
+                "TM2119_RADV_DRIVER_PATHS": f"{fixed_driver}:{legacy_driver}",
+            },
+        )
+        result = self.run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(fixed_driver.read_text(), "fixed 64-bit distribution driver\n")
+        self.assertEqual(legacy_driver.read_text(), "stock 32-bit driver\n")
+        self.assertFalse(self.state_dir.exists())
+        self.assertFalse(self.payload_dir.exists())
+
+    def test_uninstall_preserves_state_for_unknown_legacy_driver_hash(self):
+        self.prepare_install()
+        legacy_driver = self.root / "drivers/libvulkan_radeon.so"
+        legacy_driver.parent.mkdir(parents=True)
+        legacy_driver.write_text("unknown stock driver\n")
+        backup = self.state_dir / "backup/libvulkan_radeon.so.stock"
+        backup.write_text("stock distribution driver\n")
+        self.write_cu_fix_helper(
+            gpu_info=(
+                "GPU0:\n    vendorID = 0x1002\n    deviceID = 0x1681\n"
+                "    cu_mask[SE0][SA0] = 0x3f (6)\n"
+                "    cu_mask[SE0][SA1] = 0x0 (0)\n"
+                "    min_good_cu_per_sa = 2\n    max_sa_per_se = 2\n"
+            ),
+            driver64=legacy_driver,
+        )
+        result = self.run_uninstall()
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("preserved for retry", result.stderr)
+        self.assertEqual(legacy_driver.read_text(), "unknown stock driver\n")
+        self.assertTrue(backup.exists())
+        self.assertTrue(self.payload_dir.exists())
+        self.assertTrue(self.state_dir.exists())
+        for override in (
+            self.sysroot / "etc/environment.d/90-tm2119-radv.conf",
+            self.sysroot / "etc/profile.d/tm2119-radv.sh",
+            self.sysroot / "usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json",
+        ):
+            if override.exists():
+                self.fail(f"uninstall removed recovery override {override} on failure")
 
     def test_uses_recorded_desktop_user_with_empty_sudo_user(self):
         self.prepare_install()
