@@ -20,6 +20,8 @@ Shader core info:
     max_sa_per_se = 2
 """
 
+FIXED_GPU = AFFECTED_GPU.replace("min_good_cu_per_sa = 2", "min_good_cu_per_sa = 6")
+
 
 class CuFixTests(unittest.TestCase):
     def fixture(self, temporary, gpu_info=AFFECTED_GPU):
@@ -350,6 +352,213 @@ class CuFixTests(unittest.TestCase):
             result = self.run_script("fix", env)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(str(patched), result.stdout + result.stderr)
+
+
+    def sha256_file(self, path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    def fixed_env_paths(self, temporary):
+        root = Path(temporary)
+        override_dir = root / "overrides"
+        overrides = [
+            override_dir / "90-tm2119-radv.conf",
+            override_dir / "tm2119-radv.sh",
+            override_dir / "tm2119_radeon_icd.x86_64.json",
+        ]
+        return {
+            "TM2119_RADV_PATCHED_DIR": str(root / "mesa"),
+            "TM2119_RADV_BACKUP_DIR": str(root / "backup"),
+            "TM2119_RADV_OVERRIDE_FILES": ":".join(str(p) for p in overrides),
+            "TM2119_RADV_FIXED_MANIFEST": str(root / "state/fixed-radv.manifest"),
+        }, overrides
+
+    def fixed_fixture(self, temporary, gpu_info=FIXED_GPU):
+        driver, patched, backup, env = self.fixture(temporary, gpu_info)
+        paths, overrides = self.fixed_env_paths(temporary)
+        env.update(paths)
+        env["TM2119_RADV_PATCHED_DIR"] = str(patched.parent)
+        env["TM2119_RADV_BACKUP_DIR"] = str(backup.parent)
+        return driver, patched, backup, env, overrides
+
+    def rewrite_vulkaninfo(self, temporary, gpu_info):
+        vulkaninfo = Path(temporary) / "bin/vulkaninfo"
+        vulkaninfo.write_text(
+            f"#!/bin/sh\n[ \"${{RADV_DEBUG:-}}\" = info ] || exit 0\ncat >&2 <<'EOF'\n{gpu_info}EOF\n"
+        )
+        vulkaninfo.chmod(0o755)
+
+    def multi_fixed_fixture(self, temporary, gpu_info=FIXED_GPU):
+        driver64, driver32, patched64, patched32, env = self.multi_fixture(temporary)
+        self.rewrite_vulkaninfo(temporary, gpu_info)
+        paths, overrides = self.fixed_env_paths(temporary)
+        env.update(paths)
+        return driver64, driver32, patched64, patched32, env, overrides
+
+    def write_fixed_manifest(self, env, entries):
+        manifest = Path(env["TM2119_RADV_FIXED_MANIFEST"])
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(
+            "".join(f"{path}\t{digest}\n" for path, digest in entries.items())
+        )
+        return manifest
+
+    def test_check_upstream_fixed_driver_is_healthy_without_payload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, _, env, _ = self.fixed_fixture(temporary)
+            patched.unlink()
+            result = self.run_script("check", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("upstream-fixed", result.stdout)
+            self.assertNotIn("missing payload", result.stdout + result.stderr)
+
+    def test_fix_upstream_fixed_driver_is_noop_success_without_payload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, _, env, _ = self.fixed_fixture(temporary)
+            patched.unlink()
+            result = self.run_script("fix", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+            self.assertIn("upstream-fixed", result.stdout)
+
+    def test_fix_upstream_fixed_retires_legacy_artifacts_and_overrides(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env, overrides = self.fixed_fixture(temporary)
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            backup.write_text("pre-fix stock\n")
+            legacy_manifest = self.manifest_for(backup)
+            legacy_manifest.write_text(f"{driver}\t{'0' * 64}\n")
+            for override in overrides:
+                override.parent.mkdir(parents=True, exist_ok=True)
+                override.write_text("legacy override\n")
+
+            result = self.run_script("fix", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+            self.assertFalse(patched.parent.exists())
+            self.assertFalse(backup.parent.exists())
+            for override in overrides:
+                self.assertFalse(override.exists(), override)
+
+    def test_retire_legacy_defers_when_any_architecture_is_not_fixed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, patched64, patched32, env, _ = self.multi_fixed_fixture(temporary)
+            # Make the 32-bit driver legacy-patched; 64-bit is dynamically fixed.
+            driver32.write_bytes(patched32.read_bytes())
+            backup_dir = Path(env["TM2119_RADV_BACKUP_DIR"])
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            (backup_dir / "libvulkan_radeon.so.stock").write_text("pre-fix backup\n")
+
+            result = self.run_script("retire-legacy", env)
+            combined = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, combined)
+            self.assertIn(str(driver32), combined)
+            self.assertTrue(patched64.exists(), "legacy payload must be retained")
+            self.assertTrue((backup_dir / "libvulkan_radeon.so.stock").exists(),
+                            "legacy recovery backup must be retained")
+
+    def test_retire_legacy_failure_preserves_recovery_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, patched, backup, env, overrides = self.fixed_fixture(temporary)
+            backup.write_text("pre-fix stock\n")
+            # A directory at an override path must fail removal without
+            # deleting the payload or pre-fix backup.
+            overrides[0].mkdir(parents=True, exist_ok=True)
+            result = self.run_script("retire-legacy", env)
+            combined = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, combined)
+            self.assertIn("not a regular file", combined)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+            self.assertTrue(patched.exists())
+            self.assertTrue(backup.exists())
+
+    def test_check_mixed_fixed_64_and_unfixed_32_is_unhealthy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, _, patched32, env, _ = self.multi_fixed_fixture(
+                temporary
+            )
+            patched32.unlink()
+            result = self.run_script("check", env)
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, combined)
+            self.assertIn(f"Healthy: upstream-fixed RADV is installed at {driver64}", result.stdout)
+            self.assertIn(str(driver32), result.stdout)
+            self.assertIn("missing payload", result.stdout)
+
+    def test_check_mixed_fixed_64_and_legacy_32_is_healthy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, _, patched32, env, _ = self.multi_fixed_fixture(
+                temporary
+            )
+            driver32.write_bytes(patched32.read_bytes())
+            result = self.run_script("check", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_check_mixed_legacy_64_and_recorded_fixed_32_is_healthy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, patched64, _, env = self.multi_fixture(temporary)
+            env.update(self.fixed_env_paths(temporary)[0])
+            driver64.write_bytes(patched64.read_bytes())
+            fixed32 = driver32.read_bytes()
+            self.write_fixed_manifest(env, {str(driver32): self.sha256_file(driver32)})
+            result = self.run_script("check", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"Healthy: patched RADV is installed at {driver64}", result.stdout)
+            self.assertIn(f"Healthy: upstream-fixed RADV is installed at {driver32}", result.stdout)
+
+    def test_fix_mixed_64_fixed_and_unfixed_32_fails_until_all_paths_fixed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, _, patched32, env, _ = self.multi_fixed_fixture(
+                temporary
+            )
+            patched32.unlink()
+            result = self.run_script("fix", env)
+            combined = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, combined)
+            self.assertIn(str(driver32), combined)
+            self.assertIn("missing payload", combined)
+            self.assertNotEqual(driver32.read_text(), "")
+
+    def test_restore_leaves_upstream_fixed_driver_untouched_even_with_old_backup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver, _, backup, env, _ = self.fixed_fixture(temporary)
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            backup.write_text("old pre-fix stock\n")
+            result = self.run_script("restore", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("no rollback needed", result.stdout)
+            self.assertEqual(driver.read_text(), "stock driver\n")
+
+    def test_restore_handles_mixed_architectures_independently(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, patched64, _, env = self.multi_fixture(temporary)
+            env.update(self.fixed_env_paths(temporary)[0])
+            backup_dir = Path(env["TM2119_RADV_BACKUP_DIR"])
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            stock64 = driver64.read_bytes()
+            (backup_dir / "libvulkan_radeon.so.stock").write_bytes(stock64)
+            driver64.write_bytes(patched64.read_bytes())
+            # Mark the i686 driver as verified upstream-fixed via recorded hash.
+            fixed32_bytes = driver32.read_bytes()
+            self.write_fixed_manifest(env, {str(driver32): self.sha256_file(driver32)})
+            (backup_dir / "libvulkan_radeon.so.stock.i686").write_text("old pre-fix 32 stock\n")
+
+            result = self.run_script("restore", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(driver64.read_bytes(), stock64)
+            self.assertEqual(driver32.read_bytes(), fixed32_bytes)
+
+    def test_recorded_fixed_manifest_allows_i686_path_without_dynamic_probe(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            driver64, driver32, patched64, patched32, env, _ = self.multi_fixed_fixture(
+                temporary
+            )
+            driver32.write_bytes(b"verified fixed i686\n")
+            self.write_fixed_manifest(env, {str(driver32): self.sha256_file(driver32)})
+            patched32.unlink()
+            result = self.run_script("check", env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"Healthy: upstream-fixed RADV is installed at {driver64}", result.stdout)
+            self.assertIn(f"Healthy: upstream-fixed RADV is installed at {driver32}", result.stdout)
 
 
 if __name__ == "__main__":

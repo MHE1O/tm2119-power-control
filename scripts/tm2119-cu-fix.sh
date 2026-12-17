@@ -4,27 +4,31 @@ set -euo pipefail
 VULKANINFO="${TM2119_VULKANINFO:-vulkaninfo}"
 PATCHED_DIR="${TM2119_RADV_PATCHED_DIR:-/usr/local/lib/tm2119-power/mesa}"
 BACKUP_DIR="${TM2119_RADV_BACKUP_DIR:-/var/lib/tm2119-power/backup}"
+STATE_DIR="${TM2119_RADV_STATE_DIR:-/var/lib/tm2119-power}"
+FIXED_MANIFEST="${TM2119_RADV_FIXED_MANIFEST:-$STATE_DIR/fixed-radv.manifest}"
+OVERRIDE_FILES="${TM2119_RADV_OVERRIDE_FILES:-/etc/environment.d/90-tm2119-radv.conf:/etc/profile.d/tm2119-radv.sh:/usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json}"
 
 fail() {
     echo "tm2119-cu-fix: $*" >&2
     exit 2
 }
 
-# Print "driver|patched|backup" once for every installed RADV driver.
+# Print "driver|patched|backup|arch" once for every installed RADV driver.
 # The same Rembrandt topology affects the 32-bit driver used by 32-bit games
 # (for example Black Mesa) just as much as the 64-bit driver.
 driver_entries() {
     if [ -n "${TM2119_RADV_DRIVER:-}" ]; then
-        printf '%s|%s|%s\n' \
+        printf '%s|%s|%s|%s\n' \
             "$TM2119_RADV_DRIVER" \
             "${TM2119_RADV_PATCHED:-$PATCHED_DIR/libvulkan_radeon.so}" \
-            "${TM2119_RADV_BACKUP:-$BACKUP_DIR/libvulkan_radeon.so.stock}"
+            "${TM2119_RADV_BACKUP:-$BACKUP_DIR/libvulkan_radeon.so.stock}" \
+            "64"
         return 0
     fi
 
     # TM2119_RADV_DRIVER_PATHS (colon-separated) overrides the scan list;
     # the multi-driver tests use it to point at sandbox fixtures.
-    local driver seen=" "
+    local driver seen=" " arch
     local -a path_list
     IFS=':' read -ra path_list <<< "${TM2119_RADV_DRIVER_PATHS:-/usr/lib64/libvulkan_radeon.so:/usr/lib/x86_64-linux-gnu/libvulkan_radeon.so:/usr/lib/libvulkan_radeon.so:/usr/lib32/libvulkan_radeon.so:/usr/lib/i386-linux-gnu/libvulkan_radeon.so}"
     for driver in "${path_list[@]}"; do
@@ -35,13 +39,15 @@ driver_entries() {
         seen="$seen$driver "
 
         if file -b "$driver" 2>/dev/null | grep -q 'ELF 64-bit'; then
-            printf '%s|%s|%s\n' "$driver" \
+            arch=64
+            printf '%s|%s|%s|%s\n' "$driver" \
                 "$PATCHED_DIR/libvulkan_radeon.so" \
-                "$BACKUP_DIR/libvulkan_radeon.so.stock"
+                "$BACKUP_DIR/libvulkan_radeon.so.stock" "$arch"
         else
-            printf '%s|%s|%s\n' "$driver" \
+            arch=32
+            printf '%s|%s|%s|%s\n' "$driver" \
                 "$PATCHED_DIR/i686/libvulkan_radeon.so" \
-                "$BACKUP_DIR/libvulkan_radeon.so.stock.i686"
+                "$BACKUP_DIR/libvulkan_radeon.so.stock.i686" "$arch"
         fi
     done
 }
@@ -93,6 +99,19 @@ manifest_record() {
     fi
 }
 
+fixed_manifest_lookup() {
+    local manifest="$FIXED_MANIFEST" driver="$1" path hash found=""
+    if [ -f "$manifest" ]; then
+        while IFS=$'\t' read -r path hash; do
+            [ -n "$path" ] || continue
+            if [ "$path" = "$driver" ] && [ -n "$hash" ]; then
+                found="$hash"
+            fi
+        done <"$manifest"
+    fi
+    printf '%s\n' "$found"
+}
+
 # An explicitly configured driver that does not exist is "not found", not
 # "unpatched": report it before any topology/payload logic can mask that.
 explicit_driver_missing() {
@@ -116,16 +135,110 @@ read_topology() {
     DEVICE=0
     EMPTY_SA1=0
     TWO_SA=0
+    MAX_POPULATED_CU=0
+    MIN_GOOD_CU=0
+    local count
     while IFS= read -r line; do
         [[ ! $line =~ vendorID[[:space:]]*=[[:space:]]*0x1002([[:space:]]|$) ]] || VENDOR=1
         [[ ! $line =~ deviceID[[:space:]]*=[[:space:]]*0x1681([[:space:]]|$) ]] || DEVICE=1
         [[ ! $line =~ cu_mask\[SE0\]\[SA1\][[:space:]]*=[[:space:]]*0x0([[:space:]]|$) ]] || EMPTY_SA1=1
         [[ ! $line =~ max_sa_per_se[[:space:]]*=[[:space:]]*2([[:space:]]|$) ]] || TWO_SA=1
+        if [[ $line =~ cu_mask\[SE[0-9]+\]\[SA[0-9]+\][[:space:]]*=[[:space:]]*0x[0-9a-fA-F]+[[:space:]]*\(([0-9]+)\) ]]; then
+            count="${BASH_REMATCH[1]}"
+            if [ "$count" -gt "$MAX_POPULATED_CU" ]; then
+                MAX_POPULATED_CU="$count"
+            fi
+        fi
+        if [[ $line =~ min_good_cu_per_sa[[:space:]]*=[[:space:]]*([0-9]+) ]]; then
+            MIN_GOOD_CU="${BASH_REMATCH[1]}"
+        fi
     done <"$INFO"
 }
 
 affected_topology() {
     [ "$VENDOR" = 1 ] && [ "$DEVICE" = 1 ] && [ "$EMPTY_SA1" = 1 ] && [ "$TWO_SA" = 1 ]
+}
+
+# The active 64-bit driver is upstream-fixed when Mesa reports that the
+# minimum good CU count matches the populated shader-array CU count (6 on
+# TM2119 Rembrandt; the unfixed heuristic reports 2).
+active_driver_fixed() {
+    affected_topology &&
+        [ "$MAX_POPULATED_CU" -gt 0 ] &&
+        [ "$MIN_GOOD_CU" -eq "$MAX_POPULATED_CU" ]
+}
+
+# Each installed driver path is classified independently. Upstream-fixed
+# status comes from the recorded fixed-driver hash (any architecture) or, for
+# the 64-bit driver, live active-loader evidence.
+driver_is_fixed() {
+    local driver="$1" arch="$2" recorded current
+    recorded="$(fixed_manifest_lookup "$driver")"
+    if [ -n "$recorded" ]; then
+        current="$(file_hash "$driver")"
+        if [ "$current" = "$recorded" ]; then
+            return 0
+        fi
+    fi
+    if [ "$arch" = 64 ] && active_driver_fixed; then
+        return 0
+    fi
+    return 1
+}
+
+# Remove legacy custom RADV payloads, pre-fix backups, manifest state, and
+# legacy Vulkan override files without touching the fixed distribution
+# drivers. Failures preserve recovery state where possible and are reported.
+retire_legacy_artifacts() {
+    local file
+    local -a overrides=()
+    local test_isolated=0
+    if [ -n "${TM2119_RADV_DRIVER:-}" ] || [ -n "${TM2119_RADV_DRIVER_PATHS:-}" ]; then
+        test_isolated=1
+    fi
+    if [ -n "${TM2119_RADV_OVERRIDE_FILES:-}" ]; then
+        IFS=':' read -ra overrides <<< "$OVERRIDE_FILES"
+    elif [ "$test_isolated" = 0 ]; then
+        overrides=(
+            /etc/environment.d/90-tm2119-radv.conf
+            /etc/profile.d/tm2119-radv.sh
+            /usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json
+        )
+    fi
+
+    # Preflight override entries so a non-file entry never causes partial
+    # retirement that would destroy recovery state.
+    for file in "${overrides[@]}"; do
+        [ -n "$file" ] || continue
+        if [ -e "$file" ] && [ ! -f "$file" ] && [ ! -L "$file" ]; then
+            echo "Error: cannot remove legacy RADV override $file: not a regular file; preserving legacy recovery state." >&2
+            return 1
+        fi
+    done
+
+    for file in "${overrides[@]}"; do
+        [ -n "$file" ] || continue
+        if [ -e "$file" ] || [ -L "$file" ]; then
+            if ! rm -f "$file"; then
+                echo "Error: failed to remove legacy RADV override $file; preserving legacy recovery state." >&2
+                return 1
+            fi
+        fi
+    done
+
+    if [ "${TM2119_RADV_PATCHED_DIR+x}" = x ] || [ "$test_isolated" = 0 ]; then
+        if [ -e "$PATCHED_DIR" ] && ! rm -rf "$PATCHED_DIR"; then
+            echo "Error: failed to remove legacy RADV payload directory $PATCHED_DIR; preserving legacy recovery state." >&2
+            return 1
+        fi
+    fi
+    if [ "${TM2119_RADV_BACKUP_DIR+x}" = x ] || [ "$test_isolated" = 0 ]; then
+        if [ -e "$BACKUP_DIR" ] && ! rm -rf "$BACKUP_DIR"; then
+            echo "Error: failed to remove legacy RADV backup directory $BACKUP_DIR; preserving legacy recovery state." >&2
+            return 1
+        fi
+    fi
+    return 0
 }
 
 check() {
@@ -139,12 +252,14 @@ check() {
         return 0
     fi
 
-    local found=0 status=0 driver patched backup
-    while IFS='|' read -r driver patched backup; do
+    local found=0 status=0 driver patched backup arch
+    while IFS='|' read -r driver patched backup arch; do
         found=1
         if [ ! -f "$driver" ]; then
             report_driver_not_found "$driver"
             status=1
+        elif driver_is_fixed "$driver" "$arch"; then
+            echo "Healthy: upstream-fixed RADV is installed at $driver."
         elif [ ! -f "$patched" ]; then
             echo "Bug present: $driver is not patched; missing payload $patched."
             status=1
@@ -173,15 +288,20 @@ fix() {
 
     # Process every driver, then fail if any affected driver was skipped or
     # could not be verified, even if the others were patched successfully.
-    local found=0 status=0 driver patched backup
+    local found=0 status=0 all_fixed=1 driver patched backup arch
     local manifest driver_hash patched_hash backup_hash recorded_hash state
-    while IFS='|' read -r driver patched backup; do
+    while IFS='|' read -r driver patched backup arch; do
         found=1
         if [ ! -f "$driver" ]; then
             report_driver_not_found "$driver"
             status=1
             continue
         fi
+        if driver_is_fixed "$driver" "$arch"; then
+            echo "Upstream-fixed RADV is already installed at $driver; leaving it unchanged."
+            continue
+        fi
+        all_fixed=0
         if [ ! -f "$patched" ]; then
             echo "Skipping $driver: missing payload $patched" >&2
             status=1
@@ -253,19 +373,69 @@ fix() {
     done < <(driver_entries)
 
     [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    if [ "$status" = 0 ] && [ "$all_fixed" = 1 ]; then
+        if [ -e "$PATCHED_DIR" ] || [ -e "$BACKUP_DIR" ] ||
+            [ -e "${OVERRIDE_FILES%%:*}" ]; then
+            echo "All installed RADV drivers are verified upstream-fixed; retiring legacy RADV artifacts."
+        fi
+        if ! retire_legacy_artifacts; then
+            status=1
+        fi
+    fi
     return "$status"
+}
+
+retire_legacy() {
+    if explicit_driver_missing; then
+        report_driver_not_found "$TM2119_RADV_DRIVER"
+        return 1
+    fi
+    read_topology
+
+    local found=0 status=0 driver patched backup arch
+    while IFS='|' read -r driver patched backup arch; do
+        found=1
+        if [ ! -f "$driver" ]; then
+            report_driver_not_found "$driver"
+            status=1
+        elif driver_is_fixed "$driver" "$arch"; then
+            echo "Verified upstream-fixed RADV at $driver."
+        else
+            echo "Error: $driver is not verified upstream-fixed; deferring legacy RADV artifact retirement." >&2
+            status=1
+        fi
+    done < <(driver_entries)
+
+    [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    [ "$status" = 0 ] || return "$status"
+    retire_legacy_artifacts
 }
 
 restore() {
     # Decide purely by hash per driver: never claim stock is in place
     # without proof. Aggregate failures across drivers like fix/check.
-    local found=0 status=0 driver patched backup
+    if command -v "$VULKANINFO" >/dev/null 2>&1; then
+        read_topology
+    else
+        VENDOR=0
+        DEVICE=0
+        EMPTY_SA1=0
+        TWO_SA=0
+        MAX_POPULATED_CU=0
+        MIN_GOOD_CU=0
+    fi
+
+    local found=0 status=0 driver patched backup arch
     local manifest driver_hash backup_hash patched_hash recorded_hash matches_patched
-    while IFS='|' read -r driver patched backup; do
+    while IFS='|' read -r driver patched backup arch; do
         found=1
         if [ ! -f "$driver" ]; then
             report_driver_not_found "$driver"
             status=1
+            continue
+        fi
+        if driver_is_fixed "$driver" "$arch"; then
+            echo "Upstream-fixed RADV is installed at $driver; no rollback needed."
             continue
         fi
         manifest="$(manifest_path "$backup")"
@@ -329,5 +499,6 @@ case "${1:-check}" in
     check|--check) check ;;
     fix|--fix) fix ;;
     restore|--restore) restore ;;
-    *) fail "Usage: tm2119-cu-fix [check|fix|restore]" ;;
+    retire-legacy|--retire-legacy) retire_legacy ;;
+    *) fail "Usage: tm2119-cu-fix [check|fix|restore|retire-legacy]" ;;
 esac

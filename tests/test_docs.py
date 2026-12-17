@@ -81,6 +81,28 @@ class ReadmeConsistencyTests(unittest.TestCase):
         for needle in required:
             self.assertIn(needle, self.readme, f"README missing {needle!r}")
 
+    def test_readme_documents_fixed_distribution_radv_flow(self):
+        required = (
+            "provision-fixed-radv.sh",
+            "mesa-vulkan-drivers-git-freeworld",
+            "mesa-vulkan-drivers-git",
+            "min_good_cu_per_sa",
+            "fixed-radv.manifest",
+            "tm2119-cu-fix retire-legacy",
+            "/etc/environment.d/90-tm2119-radv.conf",
+            "/etc/profile.d/tm2119-radv.sh",
+            "/usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json",
+            "no Mesa source build",
+        )
+        for needle in required:
+            self.assertIn(needle, self.readme, f"README missing {needle!r}")
+        for forbidden in (
+            "build-install-radv-rembrandt",
+            "Mesa 26.2.6",
+            "TM2119_MESA_",
+        ):
+            self.assertNotIn(forbidden, self.readme)
+
     def test_readme_sample_status_matches_formatter(self):
         sample_match = re.search(r"```text\n(GNOME ActiveProfile:.*?)```", self.readme, re.S)
         self.assertIsNotNone(sample_match)

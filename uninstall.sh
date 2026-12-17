@@ -141,11 +141,11 @@ rmdir /etc/systemd/system/xray-failover.timer.d 2>/dev/null || true
 rm -f /usr/local/libexec/power-profiles-daemon-tm2119
 rm -f /usr/local/bin/tm2119-power-profile
 rm -f /etc/modules-load.d/tm2119-power.conf
-rm -f /etc/environment.d/90-tm2119-radv.conf /etc/profile.d/tm2119-radv.sh
-rm -f /usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json
 rm -rf /usr/local/share/tm2119
 
 if [ "$RESTORE_FAILED" -eq 0 ]; then
+    rm -f /etc/environment.d/90-tm2119-radv.conf /etc/profile.d/tm2119-radv.sh
+    rm -f /usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json
     rm -rf "$POLICY_DIR" /run/tm2119-power
     rm -rf /usr/local/lib/tm2119-power/mesa
     rm -f "$FALLBACK_ACPI_KO"

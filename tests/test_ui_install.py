@@ -252,7 +252,8 @@ class IntegrationFilesTests(unittest.TestCase):
             "@DESKTOP_USER@",
             "desktop-user",
             "build-install-power-profiles-daemon.sh",
-            "build-install-radv-rembrandt.sh",
+            "scripts/provision-fixed-radv.sh",
+            "scripts/tm2119-cu-fix.sh",
             "power/tm2119_power/*.py",
             "tm2119-runtime.dsl",
             "acpi_call",
@@ -306,11 +307,10 @@ class IntegrationFilesTests(unittest.TestCase):
         self.assertIn("WantedBy=graphical.target", service)
         self.assertNotIn("WantedBy=multi-user.target", service)
         self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
-        self.assertIn("build-install-radv-rembrandt.sh", install)
+        self.assertIn("scripts/provision-fixed-radv.sh", install)
+        self.assertIn("scripts/tm2119-cu-fix.sh", install)
+        self.assertNotIn("build-install-radv-rembrandt.sh", install)
         self.assertNotIn("tm2119-cu-fix restore", install)
-        patch_mesa = (ROOT / "patches/mesa-rembrandt-empty-sa-ps-cu-mask.patch").read_text()
-        self.assertIn("cu_mask[se][sa]", patch_mesa)
-        self.assertIn("return ~0u", patch_mesa)
 
     def test_runtime_is_event_driven_with_signal_handlers(self):
         runtime = (ROOT / "power/tm2119_power/daemon_runtime.py").read_text()

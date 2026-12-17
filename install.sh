@@ -29,8 +29,9 @@ install_runtime_dependencies "$MANAGER"
 
 # Rembrandt reports two shader arrays per SE with all six CUs in SA0.  Stock
 # RADV then limits pixel shaders to 2 of 6 CUs, roughly halving game frame
-# rates.  Build the patched driver and install it in place.
-"$ROOT/scripts/build-install-radv-rembrandt.sh" --install-deps
+# rates.  Provision sandbox-verified upstream-fixed distribution RADV drivers
+# for every installed driver path instead of building Mesa from source.
+"$ROOT/scripts/provision-fixed-radv.sh"
 
 # Compile the SSDT into .build/ (gitignored) so installing never modifies
 # tracked files in the repo tree; acpi/tm2119-runtime.dsl is the source.
@@ -48,6 +49,11 @@ install -m 0644 "$ROOT"/power/tm2119_power/*.py /usr/local/lib/tm2119-power/tm21
 install -m 0644 "$ROOT/.build/tm2119-runtime.aml" /usr/local/share/tm2119/tm2119-runtime.aml
 install -m 0755 "$ROOT/scripts/tm2119-power-profile" /usr/local/bin/tm2119-power-profile
 install -m 0755 "$ROOT/scripts/tm2119-acpi-provision.sh" /usr/local/bin/tm2119-acpi-provision
+install -m 0755 "$ROOT/scripts/tm2119-cu-fix.sh" /usr/local/bin/tm2119-cu-fix
+# Provisioning verified every installed RADV driver path as upstream-fixed;
+# retire legacy custom payloads, pre-fix backups, manifests, and overrides.
+unset VK_ICD_FILENAMES VK_DRIVER_FILES
+/usr/local/bin/tm2119-cu-fix fix
 install -m 0644 "$ROOT/modules-load/tm2119-power.conf" /etc/modules-load.d/tm2119-power.conf
 install -m 0644 "$ROOT/systemd/tm2119-power-profile.service" /etc/systemd/system/tm2119-power-profile.service
 install -m 0644 "$ROOT/systemd/power-profiles-daemon.tm2119.conf" \
