@@ -2,7 +2,6 @@ obj-m := acpi_call.o
 
 KVER ?= $(shell uname -r)
 KDIR ?= /lib/modules/$(KVER)/build
-VERSION ?= $(shell cat VERSION)
 
 default:
 	$(MAKE) -C $(KDIR) M=$(CURDIR) modules
@@ -17,20 +16,17 @@ load:
 	-/sbin/rmmod acpi_call
 	/sbin/insmod acpi_call.ko
 
-dkms.conf: dkms.conf.in
-	sed "s/@@VERSION@@/$(VERSION)/" $^ > $@
-
 dkms-add: dkms.conf
-	/usr/sbin/dkms add $(CURDIR)
+	dkms add -m tm2119_acpi_call -v 1.2.2
 
 dkms-build: dkms.conf
-	/usr/sbin/dkms build acpi_call/$(VERSION)
+	dkms build -m tm2119_acpi_call -v 1.2.2
 
 dkms-install: dkms.conf
-	/usr/sbin/dkms install acpi_call/$(VERSION)
+	dkms install -m tm2119_acpi_call -v 1.2.2
 
 dkms-remove: dkms.conf
-	/usr/sbin/dkms remove acpi_call/$(VERSION) --all
+	dkms remove -m tm2119_acpi_call -v 1.2.2 --all
 
 modprobe-install:
 	modprobe acpi_call

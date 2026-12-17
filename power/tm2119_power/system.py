@@ -18,7 +18,6 @@ LOG = logging.getLogger("tm2119-power")
 ACPI_CALL = Path("/proc/acpi/call")
 ACPI_TABLE = Path("/sys/kernel/config/acpi/table/tm2119")
 DEFAULT_AML = Path("/usr/local/share/tm2119/tm2119-runtime.aml")
-DEFAULT_ACPI_CALL_KO = Path("/usr/local/lib/tm2119-power/acpi_call.ko")
 CPUFREQ_POLICIES = "/sys/devices/system/cpu/cpufreq/policy*"
 PPD_DEST = "org.freedesktop.UPower.PowerProfiles"
 PPD_PATH = "/org/freedesktop/UPower/PowerProfiles"
@@ -82,8 +81,11 @@ class SystemBackend:
             subprocess.run(["modprobe", "acpi_call"], check=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not ACPI_CALL.exists():
-            module = Path(os.environ.get("TM2119_ACPI_CALL_KO", DEFAULT_ACPI_CALL_KO))
-            subprocess.run(["insmod", str(module)], check=True)
+            raise RuntimeError(
+                "acpi_call module is unavailable (/proc/acpi/call is missing); "
+                "start tm2119-power-profile.service or run "
+                "/usr/local/bin/tm2119-acpi-provision and check the service journal"
+            )
         if not ACPI_TABLE.exists():
             ACPI_TABLE.mkdir(parents=True)
             (ACPI_TABLE / "aml").write_bytes(self.aml_path.read_bytes())
