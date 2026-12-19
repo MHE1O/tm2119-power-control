@@ -1309,6 +1309,23 @@ class OptimizulinaDaemonTests(unittest.TestCase):
         harness.set_game(True, pids=(pid,), scopes=scopes)
         harness.sensor.state = FocusedWindowState(True, pid, "game.exe")
 
+    def use_gdctl_layout(self, harness, layout):
+        harness.gdctl.connectors = {
+            connector.name: connector for connector in layout.connectors
+        }
+        harness.gdctl.logicals = [
+            {
+                "index": logical.index,
+                "x": logical.x,
+                "y": logical.y,
+                "scale": logical.scale,
+                "transform": logical.transform,
+                "primary": logical.primary,
+                "connectors": list(logical.connectors),
+            }
+            for logical in layout.logical_monitors
+        ]
+
     def test_optimizulina_state_fullscreen_game_and_status(self):
         from tm2119_power.fullscreen_sensor import FocusedWindowState
         from tm2119_power.status import format_policy_status
@@ -1781,6 +1798,128 @@ class OptimizulinaDaemonTests(unittest.TestCase):
             idle.core.poll_fullscreen()
         self.assertEqual(idle.sensor.calls, 0)
         self.assertEqual(idle.gdctl.commands, [])
+
+    def test_integer_initial_scale_manual_change_is_respected_by_recheck(self):
+        from dataclasses import replace
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        try:
+            from tests.test_display_scaling import SINGLE_LAYOUT
+        except ImportError:
+            from test_display_scaling import SINGLE_LAYOUT
+        layout_at_two = replace(
+            SINGLE_LAYOUT,
+            logical_monitors=(replace(
+                SINGLE_LAYOUT.logical_monitors[0], scale="2.0"
+            ),),
+        )
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True),
+            layout=layout_at_two,
+        )
+        self.fullscreen_game(harness)
+        snapshot = harness.initialize()
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "2.0")
+        self.assertEqual(harness.gdctl.sets(), [])
+        # The user changes the built-in scale manually while the fullscreen game
+        # stays active; scaling was inactive because the session began at 2.0.
+        harness.gdctl.logicals[0]["scale"] = "1.5"
+        harness.clock["now"] = 2.0
+        harness.core.poll_fullscreen()
+        snapshot = harness.core.last_status
+        scaling = snapshot["optimizulina"]["scaling"]
+        self.assertEqual(scaling["state"], "overridden")
+        self.assertFalse(scaling["active"])
+        self.assertFalse(scaling["pending"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.5")
+        self.assertEqual(harness.gdctl.sets(), [])
+        saved = harness.runtime_store.load()["fullscreen_scaling"]
+        self.assertFalse(saved["active"])
+        self.assertTrue(saved["overridden"])
+        self.assertEqual(saved["connector"], "eDP-1")
+        self.assertEqual(saved["prior_scale"], "2.0")
+        # Later re-checks stay latched and never rewrite the manual scale.
+        harness.clock["now"] = 4.0
+        harness.core.poll_fullscreen()
+        self.assertEqual(harness.gdctl.current_scale(), "1.5")
+        self.assertEqual(harness.gdctl.sets(), [])
+        snapshot = harness.core.last_status
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "overridden")
+        self.assertEqual(snapshot["reason"], "fullscreen-layout-recheck")
+        # Losing fullscreen resets the session baseline and clears the latch; a
+        # later fullscreen session applies scale 1 normally.
+        harness.sensor.state = FocusedWindowState(False, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+        self.assertEqual(harness.gdctl.current_scale(), "1.5")
+        harness.gdctl.logicals[0]["scale"] = "1.6666666269302368"
+        harness.sensor.state = FocusedWindowState(True, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        snapshot = harness.core.last_status
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "applied")
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["active"])
+
+    def test_multi_monitor_manual_change_then_unplug_is_respected(self):
+        from dataclasses import replace
+        try:
+            from tests.test_display_scaling import MULTI_LAYOUT, SINGLE_LAYOUT
+        except ImportError:
+            from test_display_scaling import MULTI_LAYOUT, SINGLE_LAYOUT
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True),
+            layout=MULTI_LAYOUT,
+        )
+        self.fullscreen_game(harness)
+        snapshot = harness.initialize()
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.sets(), [])
+        # On the multi-monitor session the user changes the built-in scale.
+        for logical in harness.gdctl.logicals:
+            if "eDP-1" in logical["connectors"]:
+                logical["scale"] = "1.25"
+        harness.clock["now"] = 2.0
+        harness.core.poll_fullscreen()
+        snapshot = harness.core.last_status
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "overridden")
+        self.assertEqual(harness.gdctl.current_scale(), "1.25")
+        self.assertEqual(harness.gdctl.sets(), [])
+        # Unplugging the external monitor leaves a single built-in layout with
+        # the user's manual scale; the latched override still prevents scale 1.
+        manual_single = replace(
+            SINGLE_LAYOUT,
+            logical_monitors=(replace(
+                SINGLE_LAYOUT.logical_monitors[0], scale="1.25"
+            ),),
+        )
+        self.use_gdctl_layout(harness, manual_single)
+        harness.gdctl.commands.clear()
+        harness.clock["now"] = 4.0
+        harness.core.poll_fullscreen()
+        snapshot = harness.core.last_status
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "overridden")
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.25")
+        self.assertEqual(harness.gdctl.sets(), [])
+        self.assertEqual(harness.gdctl.commands, [])
+        # Disabling the switch clears the latch/baseline; enabling it on the
+        # single-built-in layout applies scale 1 normally.
+        harness.core.update_policy({"game_disable_fractional_scaling": False})
+        snapshot = harness.core.last_status
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "inactive")
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+        harness.gdctl.logicals[0]["scale"] = "1.6666666269302368"
+        harness.gdctl.commands.clear()
+        harness.core.update_policy({"game_disable_fractional_scaling": True})
+        snapshot = harness.core.last_status
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "applied")
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        self.assertEqual(len(harness.gdctl.sets()), 1)
 
     def test_policy_or_switch_enabled_mid_game_applies_scaling(self):
         harness = self.scaling_harness(

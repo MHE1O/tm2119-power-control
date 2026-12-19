@@ -590,6 +590,156 @@ class FullscreenScalingTests(unittest.TestCase):
         self.assertFalse(status["overridden"])
         self.assertNotIn("fullscreen_scaling", self.store.load())
 
+    def test_manual_change_while_integer_initial_scale_is_latched(self):
+        layout_at_two = replace(
+            SINGLE_LAYOUT,
+            logical_monitors=(replace(
+                SINGLE_LAYOUT.logical_monitors[0], scale="2.0"
+            ),),
+        )
+        runner, controller = self.controller(layout_at_two)
+        status = controller.reconcile(True, True)
+        self.assertFalse(status["active"])
+        self.assertEqual(status["state"], "inactive")
+        self.assertEqual(runner.sets(), [])
+        self.assertEqual(self.store.load(), {})
+        # The user changes the built-in scale while the fullscreen game stays
+        # active; scaling was inactive because the session began at 2.0.
+        runner.logicals[0]["scale"] = "1.5"
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertFalse(status["active"])
+        self.assertEqual(status["state"], "overridden")
+        self.assertTrue(status["overridden"])
+        self.assertEqual(status["current_scale"], "1.5")
+        self.assertEqual(status["prior_scale"], "2.0")
+        self.assertEqual(runner.sets(), [])
+        self.assertEqual(runner.current_scale(), "1.5")
+        saved = self.store.load()["fullscreen_scaling"]
+        self.assertTrue(saved["overridden"])
+        self.assertFalse(saved["active"])
+        self.assertEqual(saved["connector"], "eDP-1")
+        self.assertEqual(saved["prior_scale"], "2.0")
+        # Still latched overridden for this fullscreen session.
+        status = controller.reconcile(True, True)
+        self.assertEqual(status["state"], "overridden")
+        self.assertEqual(runner.sets(), [])
+        # Losing fullscreen resets the baseline and clears the latch; a later
+        # fullscreen session applies scale 1 normally.
+        status = controller.reconcile(False, True)
+        self.assertEqual(status["state"], "inactive")
+        self.assertNotIn("fullscreen_scaling", self.store.load())
+        self.assertEqual(runner.current_scale(), "1.5")
+        runner.logicals[0]["scale"] = "1.6666666269302368"
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertTrue(status["active"])
+        self.assertEqual(status["state"], "applied")
+        self.assertEqual(len(runner.sets()), 1)
+        self.assertEqual(runner.current_scale(), "1")
+
+    def test_manual_change_while_multi_monitor_is_latched(self):
+        runner, controller = self.controller(MULTI_LAYOUT)
+        status = controller.reconcile(True, True)
+        self.assertFalse(status["active"])
+        self.assertEqual(runner.sets(), [])
+        self.assertEqual(self.store.load(), {})
+        # The user changes the built-in scale while the multi-monitor layout is
+        # active (scaling skipped); the session baseline records the change.
+        for logical in runner.logicals:
+            if "eDP-1" in logical["connectors"]:
+                logical["scale"] = "1.25"
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertEqual(status["state"], "overridden")
+        self.assertTrue(status["overridden"])
+        self.assertEqual(status["prior_scale"], "1.6666666269302368")
+        self.assertEqual(status["current_scale"], "1.25")
+        self.assertEqual(runner.sets(), [])
+        saved = self.store.load()["fullscreen_scaling"]
+        self.assertTrue(saved["overridden"])
+        self.assertFalse(saved["active"])
+        self.assertEqual(saved["connector"], "eDP-1")
+        self.assertEqual(saved["prior_scale"], "1.6666666269302368")
+        # Unplugging the external monitor yields a single-built-in layout with
+        # the manual scale; the latched override prevents applying scale 1.
+        manual_single = replace(
+            SINGLE_LAYOUT,
+            logical_monitors=(replace(
+                SINGLE_LAYOUT.logical_monitors[0], scale="1.25"
+            ),),
+        )
+        runner.connectors = {
+            connector.name: connector for connector in manual_single.connectors
+        }
+        runner.logicals = [
+            {
+                "index": logical.index,
+                "x": logical.x,
+                "y": logical.y,
+                "scale": logical.scale,
+                "transform": logical.transform,
+                "primary": logical.primary,
+                "connectors": list(logical.connectors),
+            }
+            for logical in manual_single.logical_monitors
+        ]
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertEqual(status["state"], "overridden")
+        self.assertFalse(status["active"])
+        self.assertEqual(runner.current_scale(), "1.25")
+        self.assertEqual(runner.sets(), [])
+        # Disabling the switch clears the latch/baseline so a later enabled
+        # session applies scale 1 normally.
+        status = controller.reconcile(True, False)
+        self.assertEqual(status["state"], "inactive")
+        self.assertNotIn("fullscreen_scaling", self.store.load())
+        runner.logicals[0]["scale"] = "1.6666666269302368"
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertTrue(status["active"])
+        self.assertEqual(status["state"], "applied")
+        self.assertEqual(runner.current_scale(), "1")
+        self.assertEqual(len(runner.sets()), 1)
+
+    def test_restore_saved_state_cleanup_recovery_resets_pending_status(self):
+        runner = StatefulGdctl(SINGLE_LAYOUT)
+        failing = FailingStore(self.store)
+        controller = FullscreenScalingController(runner, failing)
+        self.assertTrue(controller.reconcile(True, True)["active"])
+        runner.commands.clear()
+        # User changes scale, fullscreen is lost, and the stale applied record
+        # cannot be cleared because the runtime store fails writes.
+        runner.logicals[0]["scale"] = "1.25"
+        failing.fail_writes = True
+        status = controller.reconcile(False, True)
+        self.assertEqual(status["state"], "inactive")
+        self.assertTrue(status["pending"])
+        self.assertIn("clear fullscreen scaling state", status["error"])
+        self.assertIn("fullscreen_scaling", self.store.load())
+        # Still failing: restore reports failure and keeps pending/error state.
+        self.assertFalse(controller.restore_saved_state())
+        status = controller.status()
+        self.assertTrue(status["pending"])
+        self.assertIn("clear fullscreen scaling state", status["error"])
+        self.assertIn("fullscreen_scaling", self.store.load())
+        # Store recovers: delayed cleanup succeeds and resets stale status.
+        failing.fail_writes = False
+        self.assertTrue(controller.restore_saved_state())
+        status = controller.status()
+        self.assertFalse(status["pending"])
+        self.assertIsNone(status["error"])
+        self.assertEqual(status["state"], "inactive")
+        self.assertFalse(status["active"])
+        self.assertFalse(status["overridden"])
+        self.assertIsNone(status["connector"])
+        self.assertIsNone(status["prior_scale"])
+        self.assertIsNone(status["current_scale"])
+        self.assertNotIn("fullscreen_scaling", self.store.load())
+        self.assertEqual(runner.current_scale(), "1.25")
+        self.assertEqual(runner.sets(), [])
+
     def test_manual_change_before_exit_is_not_overwritten(self):
         runner, controller = self.controller()
         controller.reconcile(True, True)

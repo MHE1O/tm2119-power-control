@@ -197,6 +197,17 @@ State machine:
    stale state so a manual change wins. A failed `gdctl` command records a pending
    error and is retried without blocking profile switching.
 
+Manual scale changes are respected while a fullscreen game is active, even when
+scaling was not applied: if the session starts at an integer scale such as `2` or on a
+multi-monitor layout, the controller records the built-in scale observed at the start
+of the fullscreen session. A later reconcile while still fullscreen that observes a
+different built-in scale with no active applied record treats that as a manual user
+change and latches the same `overridden` session state instead of applying scale `1`
+(for example, a manual built-in scale change on a multi-monitor layout remains in
+place after an external monitor is unplugged). The baseline is reset when fullscreen
+is lost, the game ends, or the switch/policy is disabled so a later fullscreen session
+applies normally.
+
 The controller exposes `restore_saved_state()` for uninstall (called by
 `migration.py` alongside refresh/brightness/USB/xray). Service stop is handled by
 `SideEffectCoordinator.restore_all()` in `side_effects.py`, which reconciles scaling

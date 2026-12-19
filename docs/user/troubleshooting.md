@@ -101,7 +101,9 @@ check the `Optimizulina` and `Fullscreen scaling` lines from
   layouts, integer scales, windowed/unfocused games, and non-game fullscreen windows
   intentionally leave scaling unchanged. If an external monitor was unplugged while
   the game stayed focused and fullscreen, the daemon re-checks the layout within a
-  bounded interval (default 2 s) and applies scale 1 without another event.
+  bounded interval (default 2 s) and applies scale 1 without another event. If you
+  changed the built-in scale manually earlier in that fullscreen session (including
+  on a multi-monitor layout), the daemon keeps your scale and reports `overridden`.
 - **Scale stays at 1 or was not restored:** the journal logs restore failures and
   retries (`Fullscreen scaling: pending ... [retry pending]`). If you changed the
   scale manually during the game, the daemon deliberately does not overwrite it and
@@ -112,9 +114,11 @@ check the `Optimizulina` and `Fullscreen scaling` lines from
   fallback.
 - **`Fullscreen scaling: overridden`:** this is the manual-change latch for the
   current fullscreen session; lose fullscreen or toggle the switch off to clear it.
-  If runtime-state persistence fails, the status also stays pending with an error
-  until the store recovers or the session ends; the manual scale is still not
-  overwritten.
+  It also applies when the switch is enabled but scale `1` was not applied yet
+  (integer starting scale or multi-monitor layout), so an earlier manual scale change
+  is not overwritten by a later layout re-check. If runtime-state persistence fails,
+  the status also stays pending with an error until the store recovers or the session
+  ends; the manual scale is still not overwritten.
 - **Sensor unavailable diagnostics:** the extension must be installed and enabled with
   `GetFocusedWindowState` (re-copying the extension while Shell is running may need a
   logout/login). Without the extension the daemon falls back to X11/EWMH under the

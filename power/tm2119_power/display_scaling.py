@@ -40,6 +40,14 @@ def is_fractional_scale(scale) -> bool:
     return abs(value - round(value)) > _SCALE_EPSILON
 
 
+def _same_scale(left, right) -> bool:
+    left_value = _scale_value(left)
+    right_value = _scale_value(right)
+    if left_value is not None and right_value is not None:
+        return abs(left_value - right_value) <= _SCALE_EPSILON
+    return str(left) == str(right)
+
+
 class FullscreenScalingController:
     """Non-persistent scale-1/restore controller for fullscreen games."""
 
@@ -57,6 +65,11 @@ class FullscreenScalingController:
         self._override_details: dict | None = None
         self._override_persist_failed = False
         self._record_cleanup_pending = False
+        # Built-in scale observed at the start of the current fullscreen session
+        # when no applied record exists (integer or multi-monitor layouts). A
+        # later different scale is latched as a manual override for the session.
+        self._session_baseline_scale: str | None = None
+        self._session_baseline_connector: str | None = None
         self._status = {
             "enabled": False,
             "active": False,
@@ -107,6 +120,10 @@ class FullscreenScalingController:
 
     def _clear_record(self) -> None:
         self.store.remove(self.KEY)
+
+    def _reset_session_baseline(self) -> None:
+        self._session_baseline_scale = None
+        self._session_baseline_connector = None
 
     def _safe_clear_record(self) -> str | None:
         try:
@@ -187,6 +204,7 @@ class FullscreenScalingController:
         self._override_latch = False
         self._override_details = None
         self._override_persist_failed = False
+        self._reset_session_baseline()
         error = self._safe_clear_record()
         self.pending = error is not None
         self._status.update({
@@ -212,6 +230,7 @@ class FullscreenScalingController:
         })
 
     def _set_inactive(self) -> dict:
+        self._reset_session_baseline()
         self.pending = False
         self._status.update({
             "active": False,
@@ -230,6 +249,8 @@ class FullscreenScalingController:
         fullscreen = bool(fullscreen)
         enabled = bool(enabled)
         self._status["enabled"] = enabled
+        if not fullscreen or not enabled:
+            self._reset_session_baseline()
 
         # An in-memory manual-override latch skips apply/restore for this session
         # even if persisting the overridden record failed.
@@ -239,6 +260,7 @@ class FullscreenScalingController:
         if self._record_cleanup_pending:
             error = self._safe_clear_record()
             if error is not None:
+                self._reset_session_baseline()
                 self.pending = True
                 self._status.update({
                     "active": False,
@@ -264,6 +286,7 @@ class FullscreenScalingController:
                 "prior_scale": record.get("prior_scale"),
             }
             self._override_persist_failed = False
+            self._reset_session_baseline()
             self.pending = False
             self._status.update({
                 "active": False,
@@ -379,6 +402,25 @@ class FullscreenScalingController:
             return self.status()
         observed = logical.scale
         self._status["current_scale"] = observed
+        if observed is not None:
+            baseline = self._session_baseline_scale
+            if baseline is None:
+                self._session_baseline_scale = observed
+                self._session_baseline_connector = builtin.name
+            elif not _same_scale(observed, baseline):
+                # Manual scale change while scaling was not applied (integer or
+                # multi-monitor session): latch the override for this session.
+                self.log.info(
+                    "Built-in scale changed manually to %s while fullscreen; "
+                    "latching manual override for this fullscreen session",
+                    observed,
+                )
+                return self._activate_override_latch({
+                    "connector": (
+                        self._session_baseline_connector or builtin.name
+                    ),
+                    "prior_scale": baseline,
+                })
         if not layout.is_single_builtin:
             # Multi-monitor/non-single-built-in layouts skip scaling entirely.
             self.pending = False
@@ -448,11 +490,25 @@ class FullscreenScalingController:
     # Stop / uninstall restoration
     # ------------------------------------------------------------------
     def restore_saved_state(self) -> bool:
+        self._reset_session_baseline()
         if self._override_latch:
             self._clear_override_latch()
             return not self._record_cleanup_pending
         if self._record_cleanup_pending:
-            return self._safe_clear_record() is None
+            error = self._safe_clear_record()
+            if error is not None:
+                self.pending = True
+                self._status.update({
+                    "active": False,
+                    "state": "inactive",
+                    "pending": True,
+                    "error": error,
+                    "overridden": False,
+                })
+                return False
+            self._set_inactive()
+            self._status.update({"connector": None, "current_scale": None})
+            return True
         record = self._load_record()
         if record is None:
             return False
