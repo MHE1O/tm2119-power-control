@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -12,6 +13,32 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "power"))
 
 from tm2119_power.system import SystemBackend
+
+FORBIDDEN_MESA_TOKENS = (
+    "build-install-radv-rembrandt",
+    "mesa-rembrandt-empty-sa-ps-cu-mask",
+    "TM2119_MESA_",
+    "Mesa 26.2.6",
+)
+HISTORY_ALLOWLIST = Path("docs/maintenance/build-and-cleanup.md")
+
+
+def current_human_docs():
+    docs = [
+        ROOT / "README.md",
+        ROOT / "CONTRIBUTING.md",
+        ROOT / "AGENTS.md",
+        ROOT / "dmem-priority/README.md",
+        ROOT / "tools/README.md",
+    ]
+    for pattern in (
+        "docs/user/*.md",
+        "docs/architecture/*.md",
+        "docs/operations/*.md",
+        "docs/maintenance/*.md",
+    ):
+        docs.extend(sorted(ROOT.glob(pattern)))
+    return [path for path in docs if path != ROOT / HISTORY_ALLOWLIST]
 
 
 class ServiceUnitTests(unittest.TestCase):
@@ -48,13 +75,33 @@ class ServiceUnitTests(unittest.TestCase):
             "install.sh",
             "uninstall.sh",
             "scripts/common.sh",
-            "README.md",
         ):
             content = (ROOT / relative).read_text()
-            self.assertNotIn("build-install-radv-rembrandt", content, relative)
-            self.assertNotIn("mesa-rembrandt-empty-sa-ps-cu-mask", content, relative)
-            self.assertNotIn("TM2119_MESA_", content, relative)
+            for token in FORBIDDEN_MESA_TOKENS:
+                self.assertNotIn(token, content, f"{relative} must not mention {token!r}")
         self.assertNotIn("install_mesa_build_dependencies", (ROOT / "scripts/common.sh").read_text())
+
+    def test_current_human_docs_have_no_removed_mesa_references(self):
+        for path in current_human_docs():
+            relative = path.relative_to(ROOT).as_posix()
+            content = path.read_text()
+            for token in FORBIDDEN_MESA_TOKENS:
+                self.assertNotIn(
+                    token, content, f"{relative} must not mention {token!r}"
+                )
+
+    def test_build_cleanup_allowlist_is_explicit_history_not_buildable(self):
+        history_doc = (ROOT / HISTORY_ALLOWLIST).read_text()
+        normalized = re.sub(r"\s+", " ", history_doc)
+        for token in FORBIDDEN_MESA_TOKENS:
+            self.assertIn(
+                token, history_doc,
+                f"{HISTORY_ALLOWLIST} should document removed token {token!r}",
+            )
+        self.assertIn("not buildable", normalized)
+        self.assertIn("removed", normalized.lower())
+        self.assertNotIn("scripts/build-install-radv-rembrandt", history_doc)
+        self.assertNotIn("build-install-radv-rembrandt.sh", history_doc)
 
     def test_ensure_acpi_reports_missing_module_without_legacy_insmod(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -174,7 +174,7 @@ Re-running `install.sh`, reinstalling the project, or upgrading related packages
 
 ### Requirement: Uninstall preserves recovery state after failed restoration
 
-Uninstall SHALL delete saved runtime/conflict state and the RADV stock backup only after restoration is verified complete. When any conflict, side-effect, GSD, PPD action, or RADV restore fails, uninstall SHALL report the failure, exit non-zero, and retain the saved state and recovery helper needed for a retry.
+Uninstall SHALL delete saved runtime/conflict state, recorded legacy ACPI module paths, and the RADV stock backup only after restoration and module cleanup are verified complete. When any conflict, side-effect, GSD, PPD action, RADV restore, or ACPI/DKMS module cleanup fails, uninstall SHALL report the failure, exit non-zero, and retain the saved state, bundled source, and recovery helper needed for a retry.
 
 #### Scenario: Side-effect restoration fails during uninstall
 
@@ -185,6 +185,11 @@ Uninstall SHALL delete saved runtime/conflict state and the RADV stock backup on
 
 - **WHEN** the RADV helper cannot restore the stock driver or is unavailable while a patched driver is installed
 - **THEN** uninstall reports the failure and preserves the stock backup and a working restore path
+
+#### Scenario: ACPI module cleanup fails during uninstall
+
+- **WHEN** DKMS removal or legacy `acpi_call.ko` cleanup fails while automatic or legacy modules are installed
+- **THEN** uninstall reports the failure, exits non-zero, and retains the recorded module paths, bundled source, and helper needed for retry
 
 ### Requirement: Uninstall uses the installed desktop-user record
 
@@ -197,17 +202,17 @@ Uninstall SHALL prefer a valid desktop user from `/etc/tm2119-power/desktop-user
 
 ### Requirement: Installer preserves ACPI module and table cleanup
 
-Install SHALL retain or recreate the fallback `acpi_call.ko` whenever a custom module is used and SHALL record every kernel module path it installs. Uninstall SHALL remove all recorded module paths and remove the configfs table `aml` file before attempting to remove the table directory.
+Install SHALL keep `acpi_call` available through the distribution's automatic kernel-module provisioning and SHALL record legacy manually placed module paths for cleanup without treating provider-owned or DKMS destination files as legacy. Uninstall SHALL remove the utility's automatic module registration, its source and build artifacts, every recorded legacy module path, and the configfs table `aml` file before attempting to remove the table directory.
 
 #### Scenario: Reinstall on a kernel where acpi_call already loads
 
-- **WHEN** install runs again where `modprobe acpi_call` succeeds from a previously built module
-- **THEN** the fallback `/usr/local/lib/tm2119-power/acpi_call.ko` remains available for `ensure_acpi`
+- **WHEN** install runs again where `modprobe acpi_call` succeeds from a previously built or existing module
+- **THEN** automatic provisioning remains registered or reused, `/proc/acpi/call` remains available, and only non-provider-owned legacy fallback artifacts are migrated or removed
 
 #### Scenario: Uninstall removes the ACPI SSDT
 
-- **WHEN** uninstall runs with the TM2119 configfs table loaded
-- **THEN** the table's `aml` file and directory are removed rather than silently left loaded
+- **WHEN** uninstall runs with the TM2119 configfs table loaded and automatic or legacy modules present
+- **THEN** module registration and artifacts are removed, legacy module paths are removed, and the table's `aml` file and directory are removed rather than silently left loaded
 
 ### Requirement: OSD extension enable failure does not abort install
 
@@ -226,3 +231,143 @@ When no conflicting auto-power-profile extension directory is present, migration
 
 - **WHEN** migration runs with an existing custom policy configuration and no extension directory
 - **THEN** it preserves the configuration and returns the loaded values
+
+### Requirement: Installer provisions acpi_call automatically across kernel updates
+
+Install SHALL install kernel-module rebuild support, matching headers for the running kernel, and the distribution's kernel-header meta-package for future updates. It SHALL register the bundled `acpi_call` source for automatic rebuilds unless reusing an existing managed provider, and SHALL provision/load the module for the running kernel without manual build steps except where Secure Boot requires one-time MOK enrollment.
+
+#### Scenario: Fresh install provisions the running kernel
+
+- **WHEN** `install.sh` runs on a supported distribution without a pre-existing `acpi_call` module
+- **THEN** `acpi_call` is provisioned and available for the running kernel without a manual build step
+
+#### Scenario: Kernel update rebuilds the module automatically
+
+- **WHEN** a supported distribution installs a new kernel with its matching headers
+- **THEN** `acpi_call` is rebuilt for that kernel automatically without rerunning `install.sh` or any manual command
+
+#### Scenario: Future kernel headers are kept available
+
+- **WHEN** `install.sh` completes on a supported distribution
+- **THEN** the running kernel has matching headers and the distribution's kernel-header meta-package is installed so future kernel updates receive matching headers
+
+#### Scenario: Legacy manual modules are migrated
+
+- **WHEN** installation or upgrade finds a recorded or unrecorded legacy manually installed `/lib/modules/*/extra/acpi_call.ko` or fallback copy
+- **THEN** non-provider-owned legacy artifacts are removed or migrated so the automatic build is the single provisioning path
+
+#### Scenario: Existing managed provider is reused
+
+- **WHEN** an existing DKMS or akmods provider already supplies `acpi_call` for the running kernel
+- **THEN** install reuses it without duplicate registration, leaves its module files intact, and still installs the bundled source for service-start recovery
+
+#### Scenario: Secure Boot requires MOK enrollment
+
+- **WHEN** Secure Boot is enabled and the generated module signing key is not yet enrolled
+- **THEN** installation completes with concrete MOK enrollment instructions, and service startup reports the signature/MOK problem until enrollment and reboot
+
+### Requirement: Service start self-heals missing acpi_call without package-manager calls
+
+Before starting the policy daemon, the service SHALL ensure `/proc/acpi/call` is available by loading an existing module, triggering a scoped rebuild for the running kernel, or compiling from the installed source when matching headers exist. It SHALL NOT invoke a package manager, build unrelated DKMS modules, or synchronously regenerate initramfs, and SHALL fail with an actionable journal message distinguishing missing headers from signature/MOK failures.
+
+#### Scenario: Missing module is rebuilt at service start
+
+- **WHEN** the service starts on a kernel whose `acpi_call` module is not built or loaded and matching headers exist
+- **THEN** the service builds and loads only the `acpi_call` module for the running kernel before applying profiles without synchronously regenerating initramfs
+
+#### Scenario: Missing headers fail visibly without package-manager calls
+
+- **WHEN** the service starts, the module cannot be built, and matching headers for the running kernel are missing
+- **THEN** startup fails with an actionable journal message and no package manager is invoked
+
+#### Scenario: Existing module is accepted
+
+- **WHEN** `/proc/acpi/call` is already available or `modprobe acpi_call` succeeds
+- **THEN** service startup proceeds without rebuilding the module
+
+### Requirement: Installer provisions fixed distribution RADV drivers
+
+Install SHALL detect whether every installed Rembrandt RADV driver path has the upstream empty-SA fix; when any path is unfixed, it SHALL provision an available fixed distribution driver for 64-bit and i686 instead of compiling Mesa, swapping conflicting packages such as `mesa-vulkan-drivers-git-freeworld` when needed. It SHALL fail with guidance, leaving the current driver unchanged, when no fixed distribution build is available.
+
+#### Scenario: Fixed driver already installed
+
+- **WHEN** install runs on a system whose installed Rembrandt RADV driver paths are already verified upstream-fixed
+- **THEN** install leaves the driver packages unchanged and does not download or build Mesa
+
+#### Scenario: Nobara conflicts are swapped for a fixed package
+
+- **WHEN** install runs on Nobara with an unfixed `mesa-vulkan-drivers-git-freeworld` provider and a fixed repository replacement such as `mesa-vulkan-drivers-git`
+- **THEN** install swaps the conflicting provider packages for the fixed 64-bit and i686 builds without implicit full-system upgrades
+
+#### Scenario: Other distributions install fixed provider packages
+
+- **WHEN** install runs on Arch, Debian, or Ubuntu with an unfixed RADV driver and a fixed repository driver package
+- **THEN** install provisions the fixed repository package for the installed driver architectures
+
+#### Scenario: No fixed distribution build is available
+
+- **WHEN** install cannot find any fixed distribution RADV build for every installed architecture
+- **THEN** install fails with actionable guidance, leaves the current driver and legacy recovery state unchanged, and does not fall back to building Mesa from source
+
+#### Scenario: No Mesa source build in the default install
+
+- **WHEN** install runs
+- **THEN** it does not download or compile Mesa and does not install a custom RADV payload
+
+#### Scenario: Installed RADV helper matches the repository helper
+
+- **WHEN** install completes
+- **THEN** `/usr/local/bin/tm2119-cu-fix` is installed from the repository script so service startup and driver checks use the current verification behavior
+
+### Requirement: Installer verifies candidates and records fixed driver hashes per path
+
+Install SHALL sandbox-verify candidate driver packages before replacing the active driver, verify all installed 64-bit and i686 driver paths after provisioning, and record each verified fixed driver hash so maintenance checks can classify mixed-architecture states per driver path. It SHALL fail non-zero without replacing the current driver when candidate verification fails, and SHALL not retire legacy recovery state when post-provision verification is incomplete.
+
+#### Scenario: Candidate package passes sandbox verification
+
+- **WHEN** install evaluates a candidate fixed distribution package for an installed architecture
+- **THEN** it loads or inspects the candidate driver in a temporary sandbox and confirms the fixed Rembrandt populated-SA behavior before replacing the active driver
+
+#### Scenario: Candidate package fails verification
+
+- **WHEN** a repository candidate driver does not report the upstream-fixed Rembrandt behavior in sandbox verification
+- **THEN** install does not replace the active driver, reports the failure, and exits non-zero
+
+#### Scenario: Verified fixed hashes are recorded for both architectures
+
+- **WHEN** install provisions fixed 64-bit and i686 drivers and verifies both installed paths
+- **THEN** each verified fixed driver path has its hash recorded so later checks can evaluate the architectures independently
+
+#### Scenario: Post-provision verification failure preserves legacy recovery state
+
+- **WHEN** package provisioning succeeds for one architecture but post-provision verification fails for another installed path
+- **THEN** install reports the unhealthy path, exits non-zero, and does not remove legacy payload, backup, or manifest recovery state
+
+### Requirement: Legacy custom RADV artifacts retire safely after fixed provisioning
+
+Installation SHALL retire legacy custom-patched RADV artifacts only after every installed driver path is verified upstream-fixed. Retirement SHALL remove old custom payloads, pre-fix backups, manifest state, and legacy Vulkan override files without restoring a pre-fix backup over fixed drivers. Uninstall SHALL leave fixed distribution RADV packages in place. Failure SHALL preserve recovery state and be reported.
+
+#### Scenario: Upgrade from legacy patched install retires artifacts
+
+- **WHEN** install upgrades a system with old custom RADV payloads, pre-fix stock backups, and legacy overrides to verified fixed distribution drivers for every installed path
+- **THEN** the fixed drivers remain installed and the legacy payload, pre-fix backup, manifest, and override files are removed
+
+#### Scenario: Legacy Vulkan overrides are removed
+
+- **WHEN** legacy RADV retirement succeeds on a system that had old Vulkan override files
+- **THEN** `/etc/environment.d/90-tm2119-radv.conf`, `/etc/profile.d/tm2119-radv.sh`, and `/usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json` are removed so applications load the fixed distribution driver
+
+#### Scenario: Partial fixed state defers retirement
+
+- **WHEN** one installed RADV architecture is verified fixed and another remains legacy-patched or unfixed
+- **THEN** legacy payload, pre-fix backup, manifest, and override state is retained for recovery until every installed path is fixed
+
+#### Scenario: Uninstall leaves fixed distribution RADV intact
+
+- **WHEN** uninstall runs after a fixed distribution RADV driver was provisioned
+- **THEN** the fixed driver package files remain unchanged and no pre-fix backup is restored over them
+
+#### Scenario: Provisioning or cleanup failure preserves recovery state
+
+- **WHEN** provisioning a fixed driver or retiring legacy RADV artifacts fails
+- **THEN** the failure is reported, the failure exit is non-zero, and existing legacy recovery state is preserved for retry

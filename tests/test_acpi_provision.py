@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -467,8 +468,12 @@ class AcpiProvisionHelperTests(unittest.TestCase):
 
 
 class AutomaticProvisioningDocumentationTests(unittest.TestCase):
-    def test_readme_documents_automatic_provisioning_and_recovery(self):
-        readme = (ROOT / "README.md").read_text()
+    def test_user_docs_document_automatic_provisioning_and_recovery(self):
+        installation = (ROOT / "docs/user/installation.md").read_text()
+        troubleshooting = (ROOT / "docs/user/troubleshooting.md").read_text()
+        self.assertTrue(installation.strip())
+        self.assertTrue(troubleshooting.strip())
+        docs = re.sub(r"\s+", " ", installation + "\n" + troubleshooting)
         for needle in (
             "/usr/local/bin/tm2119-acpi-provision",
             "/usr/src/tm2119_acpi_call-1.2.2",
@@ -478,13 +483,13 @@ class AutomaticProvisioningDocumentationTests(unittest.TestCase):
             "no manual ACPI build or `./install.sh` rerun is required",
             "never invokes a package manager",
         ):
-            self.assertIn(needle, readme)
+            self.assertIn(needle, docs)
         self.assertNotIn(
-            "rerun `./install.sh` if `acpi_call` is unavailable", readme
+            "rerun `./install.sh` if `acpi_call` is unavailable", docs
         )
         self.assertNotIn(
             "Uses an existing `acpi_call` module or builds the bundled GPL source",
-            readme,
+            docs,
         )
 
 

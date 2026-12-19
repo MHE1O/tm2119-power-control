@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Repeatable idle power measurement for the TM2119.
-# Usage: scripts/measure-power.sh [duration_seconds] [sample_interval_seconds]
+# Usage: tools/measure-power.sh [duration_seconds] [sample_interval_seconds]
 set -euo pipefail
 
 DURATION="${1:-30}"

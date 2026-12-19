@@ -1,11 +1,12 @@
 # dmem game VRAM priority — TM2119
 
 **Installed:** 2026-12-18 15:10–15:23 Europe/Moscow
-**Service state:** `dmem-priority.service` is **enabled** and **active**
-**Scope:** system-level; **no source changes** to this project. This document
-and `AGENTS.md` were added to `~/tm2119-power-control` on 2026-12-18 (moved from
-the workspace archive at the user's request).
-**Last verified:** 2026-12-18 15:23 (dummy-scope tests; no real game launched yet after setup)
+**Service state:** `dmem-priority.service` is **enabled** and **active** (verified 2026-12-19)
+**Scope:** system-level; adopted into this repository as the `dmem-priority/` component
+on 2026-12-19 as a byte-for-byte snapshot of the live deployment (live files unchanged;
+see [`dmem-priority/README.md`](../../dmem-priority/README.md)).
+**Last verified:** 2026-12-19 (read-only snapshot/hashes and service state; see
+[`laptop-state.md`](laptop-state.md))
 
 ---
 
@@ -53,6 +54,12 @@ its resolution or use Windows.
 | `/usr/local/sbin/dmem-priority` | Python 3 root daemon, runs continuously |
 | `/etc/systemd/system/dmem-priority.service` | systemd unit, `WantedBy=multi-user.target`, `Restart=always` |
 | `/etc/dmem-priority.conf` | Optional user config (installed only if absent) |
+
+The maintained in-repo copies are `dmem-priority/dmem-priority`,
+`dmem-priority/dmem-priority.service`, and `dmem-priority/dmem-priority.conf`;
+optional component scripts are `dmem-priority/install.sh` and
+`dmem-priority/uninstall.sh` (see [`dmem-priority/README.md`](../../dmem-priority/README.md)).
+The root TM2119 `install.sh`/`uninstall.sh` never reference or manage this component.
 
 The unit is **enabled** and starts at boot. `systemd 259` does not manage
 `dmem`, so the daemon itself enables the controller across the cgroup chain:
@@ -196,6 +203,16 @@ code path.
 
 ## 6. Managing / checking / removing
 
+### Repository component (preferred for changes)
+
+The in-repo component lives in [`dmem-priority/`](../../dmem-priority/README.md):
+`dmem-priority/install.sh` deploys the three artifacts (preserving an existing
+`/etc/dmem-priority.conf`), runs `systemctl daemon-reload`, enables/restarts the
+service, and prints the reboot caveat; `dmem-priority/uninstall.sh` disables/stops the
+service, removes the three artifacts, and reloads systemd. Neither is invoked by the
+root TM2119 `install.sh`/`uninstall.sh`, and neither touches power-control files.
+Running either against the live system requires explicit user consent.
+
 ### Check
 
 ```sh
@@ -224,6 +241,8 @@ sudo systemctl disable --now dmem-priority
 ```
 
 ### Rollback / uninstall
+
+Equivalent to `sudo ./dmem-priority/uninstall.sh`, or manually:
 
 ```sh
 sudo systemctl disable --now dmem-priority.service
@@ -292,7 +311,4 @@ power-profile handling; enabling GameMode could conflict with it. It was
 | 15:22 | All-games service installed + `/etc/dmem-priority.conf` |
 | 15:23 | Wine/process detection path bug fixed; all dummy-scope tests pass |
 | 15:24 | Documentation written; 15:31 moved into `~/tm2119-power-control` (this project) |
-
-Older context: `~/tm2119-power-control-archive/desktop-crash-analysis.md`
-covers the 2026-12-07 GNOME/extension/OOM investigation and is unrelated to
-this setup.
+| 2026-12-19 | Adopted as the in-repo `dmem-priority/` component (byte-for-byte snapshot; live service unchanged; hashes in `docs/operations/laptop-state.md`) |

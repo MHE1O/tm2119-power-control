@@ -1,0 +1,184 @@
+#!/usr/bin/python3
+"""Give games VRAM priority via the dmem cgroup controller.
+
+Covers all Steam game scopes (app-steam-app* / app-steam-<id>-*), common
+non-Steam launchers (Lutris, Heroic, Bottles, Gamescope), and any app.slice
+scope that contains wine / proton / gamescope processes. More native-game
+scope globs can be added in /etc/dmem-priority.conf.
+
+For each detected game scope, dmem.min and dmem.low are set to PROTECT_MIB
+(default 1.5 GiB), so amdgpu's TTM eviction prefers other cgroups' device
+memory when the 2 GB UMA is under pressure. Background apps are not capped.
+
+The service also re-enables the dmem controller across the cgroup chain each
+boot/login, because systemd does not manage dmem.
+"""
+import fnmatch
+import glob
+import os
+import shlex
+import sys
+import time
+
+BASE = "/sys/fs/cgroup"
+APP_SLICE_REL = "/user.slice/user-1000.slice/user@1000.service/app.slice"
+APP_SLICE = BASE + APP_SLICE_REL
+REGION = "drm/0000:03:00.0/vram"
+CONF = "/etc/dmem-priority.conf"
+DEFAULT_PROTECT_MIB = 1536
+DEFAULT_GAME_GLOBS = (
+    # Steam per-game scopes. Excludes the Steam client scope (app-gnome-steam-*).
+    "app-steam-app*-*.scope",
+    "app-steam-[0-9]*-*.scope",
+    # Non-Steam launchers; games launched from these scopes get the same scope.
+    "app-gnome-lutris-*.scope", "app-lutris-*.scope",
+    "app-gnome-heroic-*.scope", "app-heroic-*.scope",
+    "app-gnome-bottles-*.scope", "app-bottles-*.scope",
+    "app-gnome-gamescope-*.scope", "app-gamescope-*.scope",
+)
+CHAIN = [
+    BASE,
+    BASE + "/user.slice",
+    BASE + "/user.slice/user-1000.slice",
+    BASE + "/user.slice/user-1000.slice/user@1000.service",
+    BASE + "/user.slice/user-1000.slice/user@1000.service/session.slice",
+    APP_SLICE,
+]
+_seen = set()
+
+
+def log(msg):
+    print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}", flush=True)
+
+
+def _bool(value, default=True):
+    v = value.strip().lower()
+    if v in ("0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    return default
+
+
+def load_config():
+    protect_mib = DEFAULT_PROTECT_MIB
+    globs = list(DEFAULT_GAME_GLOBS)
+    detect_wine = True
+    try:
+        with open(CONF) as f:
+            lines = f.readlines()
+    except OSError:
+        lines = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if key == "PROTECT_MIB":
+            try:
+                protect_mib = max(64, int(value))
+            except ValueError:
+                pass
+        elif key == "EXTRA_GAME_GLOBS":
+            try:
+                globs.extend(shlex.split(value))
+            except ValueError:
+                pass
+        elif key == "DETECT_WINE_PROTON":
+            detect_wine = _bool(value, True)
+    return protect_mib * 1024 * 1024, globs, detect_wine
+
+
+def ensure_dmem():
+    for d in CHAIN:
+        sc = os.path.join(d, "cgroup.subtree_control")
+        try:
+            with open(sc) as f:
+                ctrls = f.read().split()
+        except OSError:
+            continue
+        if "dmem" not in ctrls:
+            try:
+                with open(sc, "w") as f:
+                    f.write("+dmem")
+                log(f"enabled +dmem on {d}")
+            except OSError as e:
+                log(f"WARN could not enable dmem on {d}: {e}")
+
+
+def set_region(path, value):
+    desired = f"{REGION} {value}"
+    try:
+        with open(path) as f:
+            cur = f.read()
+    except OSError:
+        return
+    if desired in cur.splitlines():
+        return
+    try:
+        with open(path, "w") as f:
+            f.write(desired + "\n")
+        log(f"set {os.path.relpath(path, BASE)} -> {value}")
+    except OSError as e:
+        key = (path, str(e))
+        if key not in _seen:
+            _seen.add(key)
+            log(f"WARN could not write {path}: {e}")
+
+
+def wine_proton_scopes():
+    """Scopes under app.slice that currently contain a wine/proton/gamescope process."""
+    found = set()
+    for proc in glob.glob("/proc/[0-9]*"):
+        try:
+            with open(os.path.join(proc, "comm")) as f:
+                comm = f.read().strip()
+        except OSError:
+            continue
+        if not (comm.startswith("wine") or comm.startswith("proton") or comm.startswith("gamescope")):
+            continue
+        try:
+            with open(os.path.join(proc, "cgroup")) as f:
+                cg = f.read().strip().split("::", 1)[-1]
+        except OSError:
+            continue
+        if cg.startswith(APP_SLICE_REL + "/"):
+            top = cg[len(APP_SLICE_REL) + 1:].split("/", 1)[0]
+            if top.endswith(".scope"):
+                found.add(os.path.join(APP_SLICE, top))
+    return found
+
+
+def detect_game_scopes(globs, detect_wine):
+    scopes = set()
+    for path in glob.glob(os.path.join(APP_SLICE, "*.scope")):
+        name = os.path.basename(path)
+        if any(fnmatch.fnmatchcase(name, g) for g in globs):
+            scopes.add(path)
+    if detect_wine:
+        scopes.update(wine_proton_scopes())
+    return scopes
+
+
+def main():
+    protect_bytes, globs, detect_wine = load_config()
+    log(
+        "dmem-priority starting; protect=%d MiB, detect_wine_proton=%s, globs=%s"
+        % (protect_bytes // (1024 * 1024), detect_wine, ",".join(globs))
+    )
+    while True:
+        try:
+            ensure_dmem()
+            for scope in detect_game_scopes(globs, detect_wine):
+                if not os.path.isdir(scope):
+                    continue
+                set_region(os.path.join(scope, "dmem.min"), protect_bytes)
+                set_region(os.path.join(scope, "dmem.low"), protect_bytes)
+        except Exception as e:  # keep the daemon alive
+            log(f"ERROR: {e!r}")
+        time.sleep(0.5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
