@@ -235,6 +235,28 @@ class FakeInhibitionClient:
         self.released.append(handles)
 
 
+class FakeFullscreenSensor:
+    def __init__(self):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        self.state = FocusedWindowState(False, 0, "")
+        self.error = None
+        self.calls = 0
+        self.timeouts = []
+        self.block_event = None
+        self.started_event = None
+
+    def read(self, timeout=None):
+        self.calls += 1
+        self.timeouts.append(timeout)
+        if self.started_event is not None:
+            self.started_event.set()
+        if self.block_event is not None:
+            self.block_event.wait(5.0)
+        if self.error is not None:
+            raise self.error
+        return self.state
+
+
 class FakeSideEffects:
     def __init__(self):
         self.reconcile_calls = []
@@ -264,6 +286,9 @@ class FakeSideEffects:
         self.restore_calls += 1
         return self.status_value
 
+    def set_optimizulina_state(self, **kwargs):
+        self.optimizulina_state = kwargs
+
     def status(self):
         return self.status_value
 
@@ -271,7 +296,9 @@ class FakeSideEffects:
 class DaemonHarness:
     def __init__(self, testcase, *, config=None, selected_base="balanced",
                  on_ac=True, percentage=80.0, initial_hardware=None,
-                 actions_enabled=False, schedule_reconcile=None):
+                 actions_enabled=False, schedule_reconcile=None,
+                 fullscreen_sensor=None, scope_resolver=None,
+                 sensor_poll_interval=0.75, sensor_timeout=0.8):
         self.test = testcase
         self.tmp = testcase.temporary
         root = Path(self.tmp.name)
@@ -307,17 +334,27 @@ class DaemonHarness:
             side_effects=self.side_effects,
             clock=lambda: self.clock["now"],
             schedule_reconcile=self.schedule,
+            fullscreen_sensor=fullscreen_sensor,
+            scope_resolver=scope_resolver,
+            sensor_poll_interval=sensor_poll_interval,
+            sensor_timeout=sensor_timeout,
         )
 
     def initialize(self):
         return self.core.initialize()
 
-    def set_game(self, active, app_ids=("123",), uids=(1000,), pids=(1,)):
+    def set_game(self, active, app_ids=("123",), uids=(1000,), pids=(1,),
+                 scopes=("app-gnome-steam-123.scope",)):
+        scope_list = tuple(scopes) if active else ()
         self.scanner.result = SteamActivity(
             active=active,
             app_ids=tuple(app_ids) if active else (),
             pids=tuple(pids) if active else (),
             uids=tuple(uids) if active else (),
+            scopes=scope_list,
+            pid_scopes=tuple(
+                (pid, scope_list[0]) for pid in pids
+            ) if active and scope_list else (),
         )
 
     def set_battery(self, on_ac):
@@ -1212,6 +1249,476 @@ class DaemonRecoveryTests(unittest.TestCase):
         self.assertEqual(harness.core.last_effective, "balanced")
         self.assertEqual(harness.core.last_status["reason"], "ec-initial")
 
+
+
+class _ScalingStub:
+    def __init__(self):
+        self.pending = False
+        self.calls = []
+
+    def reconcile(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return {}
+
+    def status(self):
+        return {"active": False, "pending": False}
+
+
+class OptimizulinaDaemonTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def scaling_harness(self, *, config=None, sensor=None, layout=None,
+                        sensor_poll_interval=0.75):
+        from tm2119_power.display_scaling import FullscreenScalingController
+        from tm2119_power.side_effects import SideEffectCoordinator
+        try:
+            from tests.test_display_scaling import StatefulGdctl, SINGLE_LAYOUT
+        except ImportError:
+            from test_display_scaling import StatefulGdctl, SINGLE_LAYOUT
+        sensor = sensor if sensor is not None else FakeFullscreenSensor()
+        runner = StatefulGdctl(layout or SINGLE_LAYOUT)
+        harness = DaemonHarness(
+            self,
+            config=config,
+            fullscreen_sensor=sensor,
+            sensor_poll_interval=sensor_poll_interval,
+        )
+        scaling = FullscreenScalingController(runner, harness.runtime_store)
+        harness.core.side_effects = SideEffectCoordinator(
+            refresh=_ScalingStub(),
+            scaling=scaling,
+            brightness=_ScalingStub(),
+            usb=_ScalingStub(),
+            xray=_ScalingStub(),
+            ppd_action=_ScalingStub(),
+        )
+        harness.gdctl = runner
+        harness.sensor = sensor
+        return harness
+
+    def fullscreen_game(self, harness, pid=123, scopes=("app-gnome-steam-123.scope",)):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        harness.set_game(True, pids=(pid,), scopes=scopes)
+        harness.sensor.state = FocusedWindowState(True, pid, "game.exe")
+
+    def test_optimizulina_state_fullscreen_game_and_status(self):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        from tm2119_power.status import format_policy_status
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        self.fullscreen_game(harness)
+        snapshot = harness.initialize()
+        opt = snapshot["optimizulina"]
+        self.assertTrue(opt["active"])
+        self.assertTrue(opt["fullscreen"])
+        self.assertEqual(opt["game_scopes"], ["app-gnome-steam-123.scope"])
+        self.assertEqual(opt["game_app_ids"], ["123"])
+        self.assertEqual(opt["scaling"]["state"], "applied")
+        self.assertTrue(opt["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        self.assertEqual(harness.runtime_store.load()["fullscreen_scaling"]["prior_scale"],
+                         "1.6666666269302368")
+        text = "\n".join(format_policy_status(snapshot))
+        self.assertIn("Optimizulina: active, fullscreen [scopes: app-gnome-steam-123.scope] [app IDs: 123]", text)
+        self.assertIn("Fullscreen scaling: applied (eDP-1 scale 1 from 1.6666666269302368) (policy enabled)", text)
+        # Automatic policy off releases Optimizulina and restores scaling.
+        harness.core.update_policy({"automatic_policy": False})
+        snapshot = harness.core.last_status
+        self.assertFalse(snapshot["optimizulina"]["active"])
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+        self.assertEqual(snapshot["optimizulina"]["game_scopes"], [])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+        self.assertFalse(harness.ppd.own_hold_present())
+
+    def test_fullscreen_state_false_cases_and_switch_off(self):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        # Default-off switch still reports accurate fullscreen state.
+        harness = self.scaling_harness()
+        self.fullscreen_game(harness)
+        snapshot = harness.initialize()
+        self.assertTrue(snapshot["optimizulina"]["active"])
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "inactive")
+        self.assertEqual(harness.gdctl.sets(), [])
+        # Windowed game: active but not fullscreen.
+        harness.sensor.state = FocusedWindowState(False, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        snapshot = harness.core.last_status
+        self.assertTrue(snapshot["optimizulina"]["active"])
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+        # Fullscreen non-game/unrelated PID: not fullscreen.
+        harness.sensor.state = FocusedWindowState(True, 999, "other")
+        harness.core.poll_fullscreen(force=True)
+        snapshot = harness.core.last_status
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+        # PID mapping through /proc/<pid>/cgroup to a game scope.
+        proc = Path(self.temporary.name) / "proc"
+        (proc / "777").mkdir(parents=True)
+        (proc / "777" / "cgroup").write_text(
+            "0::/user.slice/user-1000.slice/user@1000.service/"
+            "app.slice/app-gnome-steam-123.scope\n"
+        )
+        (proc / "778").mkdir(parents=True)
+        (proc / "778" / "cgroup").write_text(
+            "0::/user.slice/user-1000.slice/user@1000.service/"
+            "app.slice/app-gnome-other-9.scope\n"
+        )
+        harness.core.proc_root = str(proc)
+        harness.sensor.state = FocusedWindowState(True, 777, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        self.assertTrue(harness.core.last_status["optimizulina"]["fullscreen"])
+        harness.sensor.state = FocusedWindowState(True, 778, "other")
+        harness.core.poll_fullscreen(force=True)
+        self.assertFalse(harness.core.last_status["optimizulina"]["fullscreen"])
+
+    def test_game_exit_and_focus_loss_restore_scaling(self):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        self.fullscreen_game(harness)
+        harness.initialize()
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        # Alt-tab/windowed: restore while the game keeps running.
+        harness.sensor.state = FocusedWindowState(False, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        snapshot = harness.core.last_status
+        self.assertTrue(snapshot["optimizulina"]["active"])
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+        # Refocus/fullscreen again re-applies.
+        harness.sensor.state = FocusedWindowState(True, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        # Game exits after grace: scaling is restored and state released.
+        harness.set_game(False)
+        harness.clock["now"] = 1.0
+        self.assertFalse(harness.core.poll_activity())
+        harness.clock["now"] = 4.1
+        self.assertTrue(harness.core.poll_activity())
+        snapshot = harness.core.last_status
+        self.assertFalse(snapshot["optimizulina"]["active"])
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+
+    def test_sensor_loss_restores_and_feeds_policy(self):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState, SensorUnavailable
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        self.fullscreen_game(harness)
+        harness.initialize()
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        harness.sensor.error = SensorUnavailable("extension and X11 unavailable")
+        with self.assertLogs("tm2119-power", level="WARNING") as captured:
+            harness.core.poll_fullscreen(force=True)
+        self.assertIn("Fullscreen sensor unavailable", "\n".join(captured.output))
+        snapshot = harness.core.last_status
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+        # No sensor does not block profile switching; recovery re-applies.
+        harness.backend.stnm = PROFILE_TO_STNM["balanced"]
+        harness.core.reconcile(reason="profile-change")
+        harness.sensor.error = None
+        harness.sensor.state = FocusedWindowState(True, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+
+    def test_startup_fullscreen_applies_and_stop_restores(self):
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        self.fullscreen_game(harness)
+        harness.initialize()
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        harness.core.stop()
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        snapshot = read_status_snapshot(harness.state_path)
+        self.assertFalse(snapshot["service_running"])
+        self.assertFalse(snapshot["optimizulina"]["active"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+
+    def test_stale_scaling_state_reconciled_at_startup(self):
+        from dataclasses import replace
+        try:
+            from tests.test_display_scaling import StatefulGdctl, SINGLE_LAYOUT
+        except ImportError:
+            from test_display_scaling import StatefulGdctl, SINGLE_LAYOUT
+        layout_at_one = replace(
+            SINGLE_LAYOUT,
+            logical_monitors=(replace(
+                SINGLE_LAYOUT.logical_monitors[0], scale="1.0"
+            ),),
+        )
+        harness = self.scaling_harness(layout=layout_at_one)
+        harness.runtime_store.save({"fullscreen_scaling": {
+            "active": True,
+            "connector": "eDP-1",
+            "prior_scale": "1.6666666269302368",
+            "applied_scale": "1",
+        }})
+        harness.initialize()
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+
+    def test_scaling_failure_stays_pending_without_blocking_policy(self):
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        self.fullscreen_game(harness)
+        harness.gdctl.fail_set = True
+        snapshot = harness.initialize()
+        # Policy switching still happened despite the scaling failure.
+        self.assertTrue(harness.ppd.own_hold_present())
+        self.assertEqual(harness.backend.applied, ["performance"])
+        self.assertTrue(snapshot["optimizulina"]["active"])
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        scaling = snapshot["optimizulina"]["scaling"]
+        self.assertTrue(scaling["pending"])
+        self.assertFalse(scaling["active"])
+        self.assertEqual(scaling["state"], "pending")
+        self.assertIn("apply failed", scaling["error"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        # Retry through a normal reconcile succeeds.
+        harness.gdctl.fail_set = False
+        harness.core.reconcile(reason="side-effect-retry")
+        snapshot = harness.core.last_status
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["pending"])
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        # Restore failure keeps pending/error and saved state, then retries.
+        harness.gdctl.fail_set = True
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        harness.sensor.state = FocusedWindowState(False, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        snapshot = harness.core.last_status
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["pending"])
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertIn("restore failed", snapshot["optimizulina"]["scaling"]["error"])
+        self.assertIn("fullscreen_scaling", harness.runtime_store.load())
+        harness.gdctl.fail_set = False
+        harness.core.reconcile(reason="side-effect-retry")
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+
+    def test_manual_override_via_daemon_is_respected(self):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        self.fullscreen_game(harness)
+        harness.initialize()
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        harness.gdctl.logicals[0]["scale"] = "1.25"
+        before = len(harness.gdctl.sets())
+        harness.core.reconcile(reason="test")
+        snapshot = harness.core.last_status
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "overridden")
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.25")
+        self.assertEqual(len(harness.gdctl.sets()), before)
+        # Losing fullscreen clears the override; a new session may apply again.
+        harness.sensor.state = FocusedWindowState(False, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
+        self.assertEqual(harness.gdctl.current_scale(), "1.25")
+        harness.gdctl.logicals[0]["scale"] = "1.6666666269302368"
+        harness.sensor.state = FocusedWindowState(True, 123, "game.exe")
+        harness.core.poll_fullscreen(force=True)
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+
+    def test_polling_budget_idle_and_active_interval(self):
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        # Idle daemon does not poll the sensor at all.
+        idle = self.scaling_harness()
+        idle.initialize()
+        self.assertEqual(idle.sensor.calls, 0)
+        for _ in range(5):
+            idle.clock["now"] += 1.0
+            idle.core.poll_fullscreen()
+        self.assertEqual(idle.sensor.calls, 0)
+        # Active game polls at a bounded interval even with the switch off.
+        harness = self.scaling_harness(sensor_poll_interval=0.75)
+        harness.set_game(True, pids=(123,))
+        harness.sensor.state = FocusedWindowState(True, 123, "game.exe")
+        harness.initialize()
+        self.assertEqual(harness.sensor.calls, 1)
+        self.assertTrue(harness.sensor.timeouts[-1] <= 0.8)
+        harness.clock["now"] = 0.5
+        harness.core.poll_fullscreen()
+        self.assertEqual(harness.sensor.calls, 1)
+        harness.clock["now"] = 0.8
+        harness.core.poll_fullscreen()
+        self.assertEqual(harness.sensor.calls, 2)
+        self.assertTrue(harness.core.last_status["optimizulina"]["fullscreen"])
+        # No scaling write happened with the default-off switch.
+        self.assertEqual(harness.gdctl.sets(), [])
+
+    def test_async_hung_sensor_does_not_block_or_overlap(self):
+        import threading
+        import time
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        harness.set_game(True, pids=(123,))
+        harness.sensor.state = FocusedWindowState(False, 123, "game.exe")
+        harness.initialize()
+        calls_after_startup = harness.sensor.calls
+        harness.sensor.state = FocusedWindowState(True, 123, "game.exe")
+        harness.sensor.block_event = threading.Event()
+        harness.sensor.started_event = threading.Event()
+        harness.core._sensor_async = True
+        started = time.monotonic()
+        self.assertFalse(harness.core.poll_fullscreen(force=True))
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertTrue(harness.sensor.started_event.wait(1.0))
+        # A second poll while the first is still in flight never overlaps.
+        self.assertFalse(harness.core.poll_fullscreen(force=True))
+        self.assertEqual(harness.sensor.calls, calls_after_startup + 1)
+        # Policy handling continues while the sensor thread is stuck.
+        started = time.monotonic()
+        harness.set_battery(True)
+        self.assertLess(time.monotonic() - started, 0.5)
+        harness.sensor.block_event.set()
+        for _ in range(100):
+            harness.clock["now"] += 0.5
+            harness.core.poll_fullscreen()
+            if harness.core.last_status["optimizulina"]["fullscreen"]:
+                break
+            time.sleep(0.01)
+        self.assertTrue(harness.core.last_status["optimizulina"]["fullscreen"])
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        self.assertEqual(harness.sensor.calls, calls_after_startup + 1)
+        self.assertTrue(all(timeout <= 0.8 for timeout in harness.sensor.timeouts))
+
+    def test_synchronous_sensor_timeout_logs_and_continues(self):
+        import subprocess
+        from tm2119_power.fullscreen_sensor import FocusedWindowState
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        harness.set_game(True, pids=(123,))
+        harness.sensor.state = FocusedWindowState(True, 123, "game.exe")
+        harness.sensor.error = subprocess.TimeoutExpired(["gdbus"], 0.8)
+        with self.assertLogs("tm2119-power", level="WARNING") as captured:
+            snapshot = harness.initialize()
+        self.assertIn("Fullscreen sensor unavailable", "\n".join(captured.output))
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+        self.assertEqual(harness.gdctl.sets(), [])
+        # Profile switching still works.
+        self.assertEqual(harness.backend.applied, ["performance"])
+        harness.backend.stnm = PROFILE_TO_STNM["balanced"]
+        harness.core.reconcile(reason="after-sensor-timeout")
+        self.assertTrue(harness.core.last_status["optimizulina"]["active"])
+
+
+    def test_real_unified_scanner_launcher_game_holds_and_inhibits_with_uid(self):
+        from tm2119_power.activity import SteamActivityTracker, UnifiedGameScanner
+        root = Path(self.temporary.name)
+        cgroup = root / "cgroup"
+        proc = root / "proc"
+        app_slice = (
+            cgroup
+            / "user.slice"
+            / "user-1000.slice"
+            / "user@1000.service"
+            / "app.slice"
+        )
+        app_slice.mkdir(parents=True)
+        proc.mkdir(parents=True)
+        scope = app_slice / "app-gnome-lutris-1.scope"
+        scope.mkdir()
+        (scope / "cgroup.procs").write_text("777\n")
+        proc_dir = proc / "777"
+        proc_dir.mkdir()
+        (proc_dir / "comm").write_text("lutris\n")
+        (proc_dir / "cmdline").write_bytes(b"/usr/bin/lutris\0")
+        (proc_dir / "environ").write_bytes(b"")
+        (proc_dir / "cgroup").write_text(
+            "0::/user.slice/user-1000.slice/user@1000.service/"
+            "app.slice/app-gnome-lutris-1.scope\n"
+        )
+        conf = root / "dmem-priority.conf"
+        conf.write_text("")
+        scanner = UnifiedGameScanner(cgroup, proc, settings_path=conf)
+        harness = DaemonHarness(self)
+        tracker = SteamActivityTracker(
+            scanner, grace_seconds=3.0, clock=lambda: harness.clock["now"]
+        )
+        harness.core.steam_scanner = scanner
+        harness.core.steam_tracker = tracker
+        snapshot = harness.initialize()
+        self.assertTrue(snapshot["optimizulina"]["active"])
+        self.assertEqual(
+            snapshot["optimizulina"]["game_scopes"],
+            ["app-gnome-lutris-1.scope"],
+        )
+        self.assertEqual(snapshot["optimizulina"]["game_app_ids"], [])
+        self.assertEqual(snapshot["activity"]["game_scopes"], ["app-gnome-lutris-1.scope"])
+        self.assertTrue(harness.ppd.own_hold_present())
+        self.assertEqual(harness.backend.applied, ["performance"])
+        self.assertTrue(harness.inhibition.active)
+        self.assertIn(1000, harness.inhibition_client.acquired)
+        self.assertFalse(snapshot["optimizulina"]["fullscreen"])
+
+    def test_multi_monitor_daemon_reports_fullscreen_but_skips_scaling(self):
+        try:
+            from tests.test_display_scaling import MULTI_LAYOUT
+        except ImportError:
+            from test_display_scaling import MULTI_LAYOUT
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True),
+            layout=MULTI_LAYOUT,
+        )
+        self.fullscreen_game(harness)
+        snapshot = harness.initialize()
+        self.assertTrue(snapshot["optimizulina"]["active"])
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.sets(), [])
+
+    def test_policy_or_switch_enabled_mid_game_applies_scaling(self):
+        harness = self.scaling_harness(
+            config=PolicyConfig(
+                automatic_policy=False,
+                game_disable_fractional_scaling=True,
+            )
+        )
+        self.fullscreen_game(harness)
+        snapshot = harness.initialize()
+        self.assertFalse(snapshot["optimizulina"]["active"])
+        self.assertEqual(harness.gdctl.sets(), [])
+        harness.core.update_policy({"automatic_policy": True})
+        snapshot = harness.core.last_status
+        self.assertTrue(snapshot["optimizulina"]["active"])
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        # Mid-game switch off restores; switch on re-applies.
+        harness.gdctl.commands.clear()
+        harness.core.update_policy({"game_disable_fractional_scaling": False})
+        snapshot = harness.core.last_status
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        harness.core.update_policy({"game_disable_fractional_scaling": True})
+        snapshot = harness.core.last_status
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1")
 
 if __name__ == "__main__":
     unittest.main()

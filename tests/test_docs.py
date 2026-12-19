@@ -88,6 +88,20 @@ class DocumentationConsistencyTests(unittest.TestCase):
             "weak-adapter-protection",
             "not migrated",
             "uninstall.sh",
+            "Optimizulina",
+            "game_disable_fractional_scaling",
+            "GetFocusedWindowState",
+            "xwayland-native-scaling",
+            "org.gnome.mutter experimental-features",
+            "EXTRA_GAME_GLOBS",
+            "DETECT_WINE_PROTON",
+            "PROTECT_MIB",
+            "multi-monitor",
+            "/usr/local/lib/dmem-priority/optimizulina.py",
+            "Optimizulina: inactive",
+            "Fullscreen scaling: inactive",
+            "manual",
+            "stale",
         )
         for needle in required:
             self.assertIn(needle, self.corpus, f"current docs missing {needle!r}")
@@ -116,6 +130,52 @@ class DocumentationConsistencyTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, self.corpus,
                              f"current docs must not mention {forbidden!r}")
+
+    def test_optimizulina_docs_document_classification_sensor_scaling_and_trial(self):
+        optimizulina = normalized(
+            (ROOT / "docs/architecture/optimizulina.md").read_text()
+        )
+        required = (
+            "Unified Optimizulina game set",
+            "Steam marker/fallback",
+            "Flatpak Steam",
+            "Wine/Proton",
+            "ProtonFixes",
+            "DSH",
+            "performance_apps",
+            "GetFocusedWindowState",
+            "/proc/<pid>/cgroup",
+            "wmctrl",
+            "xprop",
+            "never used",
+            "0.5–1 s",
+            "fullscreen scaling",
+            "non-persistent",
+            "manual user change",
+            "overridden",
+            "startup reconciliation",
+            "dmem-priority",
+            "xwayland-native-scaling",
+            "rollback",
+        )
+        for needle in required:
+            self.assertIn(needle, optimizulina,
+                          f"docs/architecture/optimizulina.md missing {needle!r}")
+        dmem_ops = normalized(
+            (ROOT / "docs/operations/dmem-game-vram-priority.md").read_text()
+        )
+        for needle in (
+            "shared Optimizulina detector",
+            "protection from scopes leaving the game set",
+            "reconciles stale",
+            "EXTRA_GAME_GLOBS",
+            "DETECT_WINE_PROTON",
+            "PROTECT_MIB",
+            "/usr/local/lib/dmem-priority/optimizulina.py",
+            "ProtonFixes",
+        ):
+            self.assertIn(needle, dmem_ops,
+                          f"dmem-game-vram-priority.md missing {needle!r}")
 
     def test_usage_status_sample_matches_formatter(self):
         sample_match = re.search(r"```text\n(GNOME ActiveProfile:.*?)```",
@@ -147,10 +207,24 @@ class DocumentationConsistencyTests(unittest.TestCase):
             "activity": {
                 "game_active": False,
                 "game_app_ids": [],
+                "game_scopes": [],
                 "performance_apps_active": False,
                 "performance_app_ids": [],
                 "inhibition_active": False,
                 "inhibition_enabled": True,
+            },
+            "optimizulina": {
+                "active": False,
+                "fullscreen": False,
+                "game_scopes": [],
+                "game_app_ids": [],
+                "performance_apps_active": False,
+                "scaling": {
+                    "enabled": False,
+                    "active": False,
+                    "state": "inactive",
+                    "error": None,
+                },
             },
             "holds": {"own": False, "external": []},
             "side_effects": {
@@ -177,6 +251,13 @@ class DocumentationConsistencyTests(unittest.TestCase):
                     "active": True,
                     "interval_seconds": 30,
                     "pending": False,
+                },
+                "scaling": {
+                    "enabled": False,
+                    "active": False,
+                    "state": "inactive",
+                    "pending": False,
+                    "error": None,
                 },
                 "amdgpu_dpm": {
                     "supported": True,

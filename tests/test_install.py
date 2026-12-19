@@ -1264,6 +1264,10 @@ class InstallScriptHarness(unittest.TestCase):
         (self.repo / "acpi/tm2119-runtime.dsl").write_text("DefinitionBlock {}\n")
         (self.repo / "power/tm2119_power").mkdir(parents=True)
         (self.repo / "power/tm2119_power/__init__.py").write_text("")
+        shutil.copy(
+            ROOT / "power/optimizulina.py",
+            self.repo / "power/optimizulina.py",
+        )
         (self.repo / "modules-load").mkdir()
         (self.repo / "modules-load/tm2119-power.conf").write_text("acpi_call\n")
         (self.repo / "systemd").mkdir()

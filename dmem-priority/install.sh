@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Optional, separate installer for the in-repo dmem-priority component.
-# Manages ONLY /usr/local/sbin/dmem-priority, /etc/systemd/system/dmem-priority.service,
-# and (if absent) /etc/dmem-priority.conf. It never touches TM2119 power-control
-# files, root install.sh/uninstall.sh, or the out-of-repo archive.
+# Manages ONLY /usr/local/sbin/dmem-priority,
+# /usr/local/lib/dmem-priority/optimizulina.py (the self-contained shared
+# Optimizulina detector copy), /etc/systemd/system/dmem-priority.service, and
+# (if absent) /etc/dmem-priority.conf. It never touches TM2119 power-control
+# runtime files, root install.sh/uninstall.sh, or the out-of-repo archive.
 #
 # Running this script changes live system state; do so only with explicit user
 # consent. Full dmem accounting reset needs a reboot.
@@ -16,16 +18,27 @@ if [ -z "$ROOT_PREFIX" ] && [ "$(id -u)" != 0 ]; then
 fi
 
 DAEMON="$ROOT_PREFIX/usr/local/sbin/dmem-priority"
+LIB_DIR="$ROOT_PREFIX/usr/local/lib/dmem-priority"
+OPTIMIZULINA="$LIB_DIR/optimizulina.py"
+OPTIMIZULINA_SRC="$ROOT/../power/optimizulina.py"
 UNIT="$ROOT_PREFIX/etc/systemd/system/dmem-priority.service"
 CONF="$ROOT_PREFIX/etc/dmem-priority.conf"
 
+if [ ! -f "$OPTIMIZULINA_SRC" ]; then
+    echo "Error: shared detector source not found: $OPTIMIZULINA_SRC" >&2
+    echo "Run this installer from a complete repository checkout (dmem-priority/ next to power/)." >&2
+    exit 1
+fi
+
 echo "Installing dmem-priority component artifacts only:"
 echo "  $DAEMON"
+echo "  $OPTIMIZULINA (shared Optimizulina detector)"
 echo "  $UNIT"
 echo "  $CONF (installed only if absent)"
 
-install -d "$(dirname "$DAEMON")" "$(dirname "$UNIT")" "$(dirname "$CONF")"
+install -d "$(dirname "$DAEMON")" "$LIB_DIR" "$(dirname "$UNIT")" "$(dirname "$CONF")"
 install -m 0755 "$ROOT/dmem-priority" "$DAEMON"
+install -m 0644 "$OPTIMIZULINA_SRC" "$OPTIMIZULINA"
 install -m 0644 "$ROOT/dmem-priority.service" "$UNIT"
 if [ -e "$CONF" ]; then
     echo "Preserving existing config: $CONF"

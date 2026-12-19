@@ -24,7 +24,14 @@ class ExtensionTests(unittest.TestCase):
     def test_extension_exposes_show_profile_and_show_warning(self):
         self.assertIn("ShowProfile", self.extension_js)
         self.assertIn("ShowWarning", self.extension_js)
+        self.assertIn("GetFocusedWindowState", self.extension_js)
         self.assertIn("_showWarning", self.extension_js)
+        self.assertIn("_getFocusedWindowState", self.extension_js)
+        self.assertIn("focus_window", self.extension_js)
+        self.assertIn("is_fullscreen", self.extension_js)
+        self.assertIn("get_pid", self.extension_js)
+        self.assertIn("get_wm_class", self.extension_js)
+        self.assertIn("return [false, 0, '']", self.extension_js)
         self.assertIn("dialog-warning-symbolic", self.extension_js)
         self.assertNotIn("Notifications", self.extension_js)
         self.assertNotIn("notify-send", self.extension_js)
@@ -46,6 +53,9 @@ class ExtensionTests(unittest.TestCase):
             "Xray timer",
             "Inhibit idle and screensaver",
             "amdgpu_dpm",
+            "Disable fractional scaling during fullscreen games",
+            "brief display reconfiguration",
+            "restores the exact prior scale",
             "GetStatus",
             "GetPolicy",
             "SetPolicy",
@@ -203,6 +213,91 @@ print('OK');
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("OK", result.stdout)
 
+    def test_prefs_gettext_not_evaluated_at_module_scope(self):
+        import shutil
+        import tempfile
+        gjs = shutil.which("gjs")
+        if not gjs:
+            self.skipTest("gjs not available for prefs module-scope check")
+        # GNOME Shell 50's extension preferences service does not bind gettext
+        # until fillPreferencesWindow(); module-scope _() calls raise at import.
+        text = self.prefs_js.replace(
+            "import {ExtensionPreferences, gettext as _} from "
+            "'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';",
+            "class ExtensionPreferences {}\n"
+            "const _ = (s) => { throw new Error(`gettext at module scope: ${s}`); };",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "prefs.mjs"
+            path.write_text(text)
+            result = subprocess.run(
+                [gjs, "-m", str(path)], capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_prefs_scaling_switch_builds_default_off_row_and_saves_toggle(self):
+        import shutil
+        import tempfile
+        gjs = shutil.which("gjs")
+        if not gjs:
+            self.skipTest("gjs not available for prefs switch behavior check")
+        stub_adw = (
+            "class StubRow {\n"
+            "  constructor(props = {}) { this.props = props; this.title = props.title || ''; this.subtitle = props.subtitle || ''; this.active = false; this._handlers = {}; }\n"
+            "  connect(signal, cb) { this._handlers[signal] = cb; }\n"
+            "  emit(signal) { const cb = this._handlers[signal]; if (cb) cb(); }\n"
+            "}\n"
+            "const Adw = {\n"
+            "  EntryRow: StubRow, SwitchRow: StubRow, SpinRow: StubRow, ComboRow: StubRow,\n"
+            "  Toast: class { constructor(props = {}) { Object.assign(this, props); } },\n"
+            "};"
+        )
+        prefs_text = self.prefs_js.replace(
+            "import Adw from 'gi://Adw';", stub_adw
+        ).replace(
+            "import {ExtensionPreferences, gettext as _} from "
+            "'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';",
+            "class ExtensionPreferences {}\nconst _ = (s) => s;",
+        )
+        harness = """
+import Prefs from './prefs.mjs';
+const prefs = new Prefs();
+prefs._window = {add_toast: () => {}};
+prefs._rows = {};
+prefs._loading = false;
+prefs._policy = {game_disable_fractional_scaling: false};
+const saves = [];
+prefs._save = patch => saves.push(patch);
+const added = [];
+const group = {add: row => added.push(row)};
+const title = 'Disable fractional scaling during fullscreen games';
+const subtitle = 'Opt-in and off by default; applies on AC and battery ... brief display reconfiguration ... restores the exact prior scale';
+const row = prefs._switch(group, 'game_disable_fractional_scaling', title, subtitle);
+if (row._tm2119Default !== false) throw new Error('scaling switch default is not off');
+if (prefs._rows.game_disable_fractional_scaling !== row) throw new Error('switch row not registered');
+if (added[0] !== row) throw new Error('switch row not added to group');
+if (row.title !== title || !row.subtitle.includes('brief display reconfiguration') || !row.subtitle.includes('AC and battery'))
+  throw new Error('scaling switch title/subtitle mismatch');
+prefs._applyPolicyToRows();
+if (row.active !== false) throw new Error('row not default-off from policy');
+prefs._policy = {game_disable_fractional_scaling: true};
+prefs._applyPolicyToRows();
+if (row.active !== true) throw new Error('row not enabled from policy');
+row.active = false;
+row.emit('notify::active');
+if (saves.length !== 1 || saves[0].game_disable_fractional_scaling !== false)
+  throw new Error(`unexpected toggle save: ${JSON.stringify(saves)}`);
+print('OK');
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            (Path(temporary) / "prefs.mjs").write_text(prefs_text)
+            (Path(temporary) / "harness.mjs").write_text(harness)
+            result = subprocess.run(
+                [gjs, "-m", str(Path(temporary) / "harness.mjs")],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("OK", result.stdout)
 
 class IntegrationFilesTests(unittest.TestCase):
     def test_dbus_policy_and_polkit_files(self):
@@ -255,6 +350,7 @@ class IntegrationFilesTests(unittest.TestCase):
             "scripts/provision-fixed-radv.sh",
             "scripts/tm2119-cu-fix.sh",
             "power/tm2119_power/*.py",
+            "power/optimizulina.py",
             "tm2119-runtime.dsl",
             "acpi_call",
             "org.tm2119.PowerPolicy",

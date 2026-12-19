@@ -8,6 +8,15 @@ see [`dmem-priority/README.md`](../../dmem-priority/README.md)).
 **Last verified:** 2026-12-19 (read-only snapshot/hashes and service state; see
 [`laptop-state.md`](laptop-state.md))
 
+> **Repository update (2026-12-19, live unchanged):** the maintained `dmem-priority/`
+> component now uses the shared Optimizulina detector copied to
+> `/usr/local/lib/dmem-priority/optimizulina.py` (see
+> [`../architecture/optimizulina.md`](../architecture/optimizulina.md)), clears
+> protection from scopes leaving the game set, reconciles stale game protection at
+> startup, and reloads shared detection settings. The live service still runs the
+> 2026-12-18 snapshot described below until it is separately redeployed with explicit
+> user consent and the reboot caveat.
+
 ---
 
 ## 1. Why this exists (short version)
@@ -52,11 +61,13 @@ its resolution or use Windows.
 | Path | Purpose |
 |---|---|
 | `/usr/local/sbin/dmem-priority` | Python 3 root daemon, runs continuously |
+| `/usr/local/lib/dmem-priority/optimizulina.py` | Self-contained shared Optimizulina detector copy (maintained repo copy; not yet live) |
 | `/etc/systemd/system/dmem-priority.service` | systemd unit, `WantedBy=multi-user.target`, `Restart=always` |
 | `/etc/dmem-priority.conf` | Optional user config (installed only if absent) |
 
 The maintained in-repo copies are `dmem-priority/dmem-priority`,
-`dmem-priority/dmem-priority.service`, and `dmem-priority/dmem-priority.conf`;
+`power/optimizulina.py`, `dmem-priority/dmem-priority.service`, and
+`dmem-priority/dmem-priority.conf`;
 optional component scripts are `dmem-priority/install.sh` and
 `dmem-priority/uninstall.sh` (see [`dmem-priority/README.md`](../../dmem-priority/README.md)).
 The root TM2119 `install.sh`/`uninstall.sh` never reference or manage this component.
@@ -101,6 +112,8 @@ config, game files, or `tm2119-power-control` are made by this service.
 
 ## 3. Game detection ("all games")
 
+### 2026-12-18 live snapshot rules
+
 Default patterns (scope basename, under `app.slice`):
 
 | Scope pattern | Covered |
@@ -136,6 +149,27 @@ DETECT_WINE_PROTON=1      # set 0 to disable the process scan
 ```
 
 Apply after editing: `sudo systemctl restart dmem-priority`.
+
+### Maintained repository copy: shared Optimizulina detection
+
+The repo copy replaces its duplicate launcher/Wine rules and its `proton*` scan with
+the canonical `power/optimizulina.py` detector (installed copy at
+`/usr/local/lib/dmem-priority/optimizulina.py`) so dmem and the TM2119 power daemon use
+the same game set:
+
+- Steam per-game/lanuncher scopes, Steam markers/fallback (including Flatpak/native
+  Steam scopes while a marked game runs), Lutris, Heroic, Bottles, Gamescope, and
+  app-slice Wine/Proton game processes are games.
+- Steam client/helper, Proton and ProtonFixes, `wineserver`, launcher-helper, and DSH
+  scopes are never games or protected; this fixes the known ProtonFixes false
+  positive on a Steam/DSH scope.
+- Scopes leaving the game set have their `dmem.min`/`dmem.low` region protection reset
+  to 0; startup reconciles stale non-zero game protection for the configured VRAM
+  region in app-slice scopes that are not in the current game set and logs it.
+- `EXTRA_GAME_GLOBS` and `DETECT_WINE_PROTON` are shared with the power daemon and
+  reload when `/etc/dmem-priority.conf` changes (`PROTECT_MIB` stays dmem-only).
+  See [`../architecture/optimizulina.md`](../architecture/optimizulina.md) for the
+  full classification, settings, and reload rules.
 
 ---
 
@@ -206,11 +240,13 @@ code path.
 ### Repository component (preferred for changes)
 
 The in-repo component lives in [`dmem-priority/`](../../dmem-priority/README.md):
-`dmem-priority/install.sh` deploys the three artifacts (preserving an existing
+`dmem-priority/install.sh` deploys the daemon, the self-contained
+`/usr/local/lib/dmem-priority/optimizulina.py` detector copy (from
+`../power/optimizulina.py`), unit, and config (preserving an existing
 `/etc/dmem-priority.conf`), runs `systemctl daemon-reload`, enables/restarts the
 service, and prints the reboot caveat; `dmem-priority/uninstall.sh` disables/stops the
-service, removes the three artifacts, and reloads systemd. Neither is invoked by the
-root TM2119 `install.sh`/`uninstall.sh`, and neither touches power-control files.
+service, removes those artifacts, and reloads systemd. Neither is invoked by the root
+TM2119 `install.sh`/`uninstall.sh`, and neither touches power-control files.
 Running either against the live system requires explicit user consent.
 
 ### Check
@@ -248,7 +284,9 @@ Equivalent to `sudo ./dmem-priority/uninstall.sh`, or manually:
 sudo systemctl disable --now dmem-priority.service
 sudo rm -f /etc/systemd/system/dmem-priority.service \
            /usr/local/sbin/dmem-priority \
+           /usr/local/lib/dmem-priority/optimizulina.py \
            /etc/dmem-priority.conf
+sudo rmdir /usr/local/lib/dmem-priority 2>/dev/null || true
 sudo systemctl daemon-reload
 ```
 
@@ -294,7 +332,8 @@ power-profile handling; enabling GameMode could conflict with it. It was
    LACT/MangoHud; `dmem` is the kernel mechanism that does it. systemd 259 does
    not manage `dmem`; this custom root service does.
 6. **Scope coverage:** native games outside Steam/Lutris/Heroic/Bottles/
-   Gamescope/Wine/Proton need `EXTRA_GAME_GLOBS` in the config.
+   Gamescope/Wine/Proton need `EXTRA_GAME_GLOBS` in the config, shared with the
+   power daemon in the maintained repo copy.
 
 ---
 
@@ -312,3 +351,4 @@ power-profile handling; enabling GameMode could conflict with it. It was
 | 15:23 | Wine/process detection path bug fixed; all dummy-scope tests pass |
 | 15:24 | Documentation written; 15:31 moved into `~/tm2119-power-control` (this project) |
 | 2026-12-19 | Adopted as the in-repo `dmem-priority/` component (byte-for-byte snapshot; live service unchanged; hashes in `docs/operations/laptop-state.md`) |
+| 2026-12-19 | Updated repository component to use the shared Optimizulina detector, clear protection on game-set exit, reconcile stale startup protection, and reload shared detection settings; live service still unchanged until separate approved redeploy |

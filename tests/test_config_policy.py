@@ -39,6 +39,7 @@ class PolicyConfigTests(unittest.TestCase):
         self.assertEqual(config.xray_timer_battery_interval, 30)
         self.assertTrue(config.idle_inhibition_enabled)
         self.assertFalse(config.amdgpu_dpm_enabled)
+        self.assertFalse(config.game_disable_fractional_scaling)
         self.assertEqual(config.activity_grace_seconds, 3)
         self.assertEqual(config.ec_poll_interval_seconds, 2)
 
@@ -57,6 +58,7 @@ class PolicyConfigTests(unittest.TestCase):
                 usb_autosuspend_exclusions=("046d:c52f",),
                 xray_timer_battery_interval=45,
                 amdgpu_dpm_enabled=False,
+                game_disable_fractional_scaling=True,
                 activity_grace_seconds=5,
             )
             save_policy_config(config, path)
@@ -65,6 +67,7 @@ class PolicyConfigTests(unittest.TestCase):
             self.assertEqual(parse_policy_text(text), config)
             self.assertIn("performance_apps = com.example.Game, org.gnome.Calculator", text)
             self.assertIn("automatic_policy = true", text)
+            self.assertIn("game_disable_fractional_scaling = true", text)
 
     def test_environment_overrides_config_path(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -102,6 +105,8 @@ class PolicyConfigTests(unittest.TestCase):
             {"low_battery_threshold": True},
             {"low_battery_threshold": 101},
             {"brightness_cap_percent": 0},
+            {"game_disable_fractional_scaling": "yes"},
+            {"game_disable_fractional_scaling": 1},
             {"ac_profile": "turbo"},
             {"performance_apps": "com.example.App"},
             {"performance_apps": ["bad/id"]},
@@ -122,6 +127,12 @@ class PolicyConfigTests(unittest.TestCase):
         )
         self.assertEqual(normalized["usb_autosuspend_devices"], ("046d:c52f", "05e3:0749"))
         self.assertEqual(normalized["performance_apps"], ("com.example.App",))
+
+    def test_fractional_scaling_switch_rejects_invalid_file_values(self):
+        with self.assertRaises(PolicyConfigError):
+            parse_policy_text("game_disable_fractional_scaling = maybe\n")
+        config = parse_policy_text("game_disable_fractional_scaling = yes\n")
+        self.assertTrue(config.game_disable_fractional_scaling)
 
     def _env(self, values):
         original = {key: os.environ.get(key) for key in values}

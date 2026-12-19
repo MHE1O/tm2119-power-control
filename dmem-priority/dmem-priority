@@ -1,182 +1,283 @@
 #!/usr/bin/python3
 """Give games VRAM priority via the dmem cgroup controller.
 
-Covers all Steam game scopes (app-steam-app* / app-steam-<id>-*), common
-non-Steam launchers (Lutris, Heroic, Bottles, Gamescope), and any app.slice
-scope that contains wine / proton / gamescope processes. More native-game
-scope globs can be added in /etc/dmem-priority.conf.
+Uses the canonical Optimizulina game detection installed alongside this
+daemon at /usr/local/lib/dmem-priority/optimizulina.py so dmem and the TM2119
+power daemon share one game set: Steam markers/per-game scopes, launcher scopes
+(Lutris, Heroic, Bottles, Gamescope), and Wine/Proton game processes while
+excluding Steam client, Proton/ProtonFixes, launcher-helper, and DSH scopes.
 
 For each detected game scope, dmem.min and dmem.low are set to PROTECT_MIB
-(default 1.5 GiB), so amdgpu's TTM eviction prefers other cgroups' device
-memory when the 2 GB UMA is under pressure. Background apps are not capped.
+(default 1.5 GiB), so amdgpu TTM eviction prefers other cgroups' device memory
+when the 2 GB UMA is under pressure. Protection is cleared from scopes leaving
+the game set, and stale game protections for the configured VRAM region are
+reconciled at startup. Background apps are not capped.
 
-The service also re-enables the dmem controller across the cgroup chain each
-boot/login, because systemd does not manage dmem.
+Detection settings EXTRA_GAME_GLOBS and DETECT_WINE_PROTON are read from
+/etc/dmem-priority.conf and reloaded when the file changes; PROTECT_MIB is
+managed only by this service. The service also re-enables the dmem controller
+across the cgroup chain each boot/login, because systemd does not manage dmem.
 """
-import fnmatch
 import glob
+import importlib.util
 import os
-import shlex
+from pathlib import Path
 import sys
 import time
 
 BASE = "/sys/fs/cgroup"
+CGROUP_ROOT = os.environ.get("DMEM_PRIORITY_CGROUP_ROOT", BASE)
+PROC_ROOT = os.environ.get("DMEM_PRIORITY_PROC_ROOT", "/proc")
 APP_SLICE_REL = "/user.slice/user-1000.slice/user@1000.service/app.slice"
-APP_SLICE = BASE + APP_SLICE_REL
+APP_SLICE = CGROUP_ROOT + APP_SLICE_REL
 REGION = "drm/0000:03:00.0/vram"
-CONF = "/etc/dmem-priority.conf"
-DEFAULT_PROTECT_MIB = 1536
-DEFAULT_GAME_GLOBS = (
-    # Steam per-game scopes. Excludes the Steam client scope (app-gnome-steam-*).
-    "app-steam-app*-*.scope",
-    "app-steam-[0-9]*-*.scope",
-    # Non-Steam launchers; games launched from these scopes get the same scope.
-    "app-gnome-lutris-*.scope", "app-lutris-*.scope",
-    "app-gnome-heroic-*.scope", "app-heroic-*.scope",
-    "app-gnome-bottles-*.scope", "app-bottles-*.scope",
-    "app-gnome-gamescope-*.scope", "app-gamescope-*.scope",
+CONF = os.environ.get("DMEM_PRIORITY_CONF", "/etc/dmem-priority.conf")
+OPTIMIZULINA_PATH = os.environ.get(
+    "DMEM_PRIORITY_OPTIMIZULINA",
+    "/usr/local/lib/dmem-priority/optimizulina.py",
 )
+DEFAULT_PROTECT_MIB = 1536
 CHAIN = [
-    BASE,
-    BASE + "/user.slice",
-    BASE + "/user.slice/user-1000.slice",
-    BASE + "/user.slice/user-1000.slice/user@1000.service",
-    BASE + "/user.slice/user-1000.slice/user@1000.service/session.slice",
+    CGROUP_ROOT,
+    CGROUP_ROOT + "/user.slice",
+    CGROUP_ROOT + "/user.slice/user-1000.slice",
+    CGROUP_ROOT + "/user.slice/user-1000.slice/user@1000.service",
+    CGROUP_ROOT + "/user.slice/user-1000.slice/user@1000.service/session.slice",
     APP_SLICE,
 ]
 _seen = set()
+_module_cache = {"path": None, "module": None}
+_settings_cache = None
+_settings_cache_path = None
+_last_config_log = None
 
 
 def log(msg):
     print(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {msg}", flush=True)
 
 
-def _bool(value, default=True):
-    v = value.strip().lower()
-    if v in ("0", "false", "no", "off"):
-        return False
-    if v in ("1", "true", "yes", "on"):
-        return True
-    return default
-
-
-def load_config():
-    protect_mib = DEFAULT_PROTECT_MIB
-    globs = list(DEFAULT_GAME_GLOBS)
-    detect_wine = True
+def load_optimizulina(path=None):
+    """Load the self-contained canonical detector copy via an explicit path."""
+    target = str(Path(path or OPTIMIZULINA_PATH))
+    if _module_cache["path"] == target and _module_cache["module"] is not None:
+        return _module_cache["module"]
+    spec = importlib.util.spec_from_file_location(
+        "tm2119_dmem_optimizulina", target
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load Optimizulina detector: {target}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     try:
-        with open(CONF) as f:
-            lines = f.readlines()
+        spec.loader.exec_module(module)
+    except Exception as error:
+        sys.modules.pop(spec.name, None)
+        raise RuntimeError(
+            f"cannot load Optimizulina detector {target}: {error}"
+        ) from error
+    _module_cache["path"] = target
+    _module_cache["module"] = module
+    return module
+
+
+def detection_settings():
+    """Shared detection settings with mtime-based reload on config changes."""
+    global _settings_cache, _settings_cache_path
+    module = load_optimizulina()
+    path = str(CONF)
+    if _settings_cache is None or _settings_cache_path != path:
+        _settings_cache = module.DetectionSettingsCache(CONF)
+        _settings_cache_path = path
+    return _settings_cache.get()
+
+
+def load_protect_mib(path=None):
+    target = Path(path or CONF)
+    try:
+        lines = target.read_text(encoding="utf-8").splitlines()
     except OSError:
-        lines = []
+        return DEFAULT_PROTECT_MIB * 1024 * 1024
     for raw in lines:
         line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        if not line or line.startswith(("#", ";")) or "=" not in line:
             continue
         key, value = line.split("=", 1)
         key, value = key.strip(), value.strip()
         if key == "PROTECT_MIB":
             try:
-                protect_mib = max(64, int(value))
+                return max(64, int(value)) * 1024 * 1024
             except ValueError:
-                pass
-        elif key == "EXTRA_GAME_GLOBS":
-            try:
-                globs.extend(shlex.split(value))
-            except ValueError:
-                pass
-        elif key == "DETECT_WINE_PROTON":
-            detect_wine = _bool(value, True)
-    return protect_mib * 1024 * 1024, globs, detect_wine
+                continue
+    return DEFAULT_PROTECT_MIB * 1024 * 1024
+
+
+def load_config():
+    return load_protect_mib(), detection_settings()
+
+
+def _log_config(protect_bytes, settings):
+    global _last_config_log
+    signature = (protect_bytes, settings.detect_wine_proton, settings.game_globs)
+    if signature != _last_config_log:
+        _last_config_log = signature
+        log(
+            "dmem-priority config: protect=%d MiB, detect_wine_proton=%s, globs=%s"
+            % (
+                protect_bytes // (1024 * 1024),
+                settings.detect_wine_proton,
+                ",".join(settings.game_globs),
+            )
+        )
 
 
 def ensure_dmem():
     for d in CHAIN:
         sc = os.path.join(d, "cgroup.subtree_control")
         try:
-            with open(sc) as f:
-                ctrls = f.read().split()
+            with open(sc, encoding="utf-8") as stream:
+                ctrls = stream.read().split()
         except OSError:
             continue
-        if "dmem" not in ctrls:
+        if "dmem" not in ctrls and "+dmem" not in ctrls:
             try:
-                with open(sc, "w") as f:
-                    f.write("+dmem")
-                log(f"enabled +dmem on {d}")
-            except OSError as e:
-                log(f"WARN could not enable dmem on {d}: {e}")
+                with open(sc, "w", encoding="utf-8") as stream:
+                    stream.write("+dmem")
+                log(f"enabled +dmem on {os.path.relpath(d, CGROUP_ROOT) if _under_root(d) else d}")
+            except OSError as error:
+                log(f"WARN could not enable dmem on {d}: {error}")
+
+
+def _under_root(path):
+    try:
+        Path(path).resolve().relative_to(Path(CGROUP_ROOT).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _read_lines(path):
+    try:
+        return Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+
+
+def read_region(path):
+    lines = _read_lines(path)
+    if lines is None:
+        return None
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == REGION:
+            try:
+                return int(parts[1])
+            except ValueError:
+                return 0
+    return 0
 
 
 def set_region(path, value):
+    target = Path(path)
+    lines = _read_lines(target)
+    if lines is None:
+        return False
     desired = f"{REGION} {value}"
+    updated = []
+    replaced = False
+    for line in lines:
+        parts = line.split()
+        if parts and parts[0] == REGION:
+            if replaced:
+                continue
+            updated.append(desired)
+            replaced = True
+        else:
+            updated.append(line)
+    if not replaced:
+        updated.append(desired)
+    if updated == lines:
+        return False
     try:
-        with open(path) as f:
-            cur = f.read()
-    except OSError:
-        return
-    if desired in cur.splitlines():
-        return
-    try:
-        with open(path, "w") as f:
-            f.write(desired + "\n")
-        log(f"set {os.path.relpath(path, BASE)} -> {value}")
-    except OSError as e:
-        key = (path, str(e))
+        target.write_text("\n".join(updated) + "\n", encoding="utf-8")
+    except OSError as error:
+        key = (str(target), str(error))
         if key not in _seen:
             _seen.add(key)
-            log(f"WARN could not write {path}: {e}")
+            log(f"WARN could not write {target}: {error}")
+        return False
+    relative = (
+        os.path.relpath(target, CGROUP_ROOT) if _under_root(target) else str(target)
+    )
+    log(f"set {relative} -> {value}")
+    return True
 
 
-def wine_proton_scopes():
-    """Scopes under app.slice that currently contain a wine/proton/gamescope process."""
-    found = set()
-    for proc in glob.glob("/proc/[0-9]*"):
-        try:
-            with open(os.path.join(proc, "comm")) as f:
-                comm = f.read().strip()
-        except OSError:
+def app_slice_scopes():
+    return set(glob.glob(os.path.join(APP_SLICE, "*.scope")))
+
+
+def detect_game_scopes(settings=None):
+    """Detect the shared Optimizulina game set under dmem's app slice."""
+    module = load_optimizulina()
+    if settings is None:
+        _, settings = load_config()
+    result = module.detect_games(
+        CGROUP_ROOT,
+        PROC_ROOT,
+        settings=settings,
+        app_slice_dirs=[APP_SLICE],
+    )
+    return set(result.scope_paths)
+
+
+def reconcile_once():
+    """Apply protection to current game scopes and clear all others."""
+    protect_bytes, settings = load_config()
+    _log_config(protect_bytes, settings)
+    current = detect_game_scopes(settings=settings)
+    existing = app_slice_scopes()
+    protected = []
+    cleared = []
+    for scope in sorted(current):
+        if not os.path.isdir(scope):
             continue
-        if not (comm.startswith("wine") or comm.startswith("proton") or comm.startswith("gamescope")):
+        set_region(os.path.join(scope, "dmem.min"), protect_bytes)
+        set_region(os.path.join(scope, "dmem.low"), protect_bytes)
+        protected.append(scope)
+    for scope in sorted(existing):
+        if scope in current or not os.path.isdir(scope):
             continue
-        try:
-            with open(os.path.join(proc, "cgroup")) as f:
-                cg = f.read().strip().split("::", 1)[-1]
-        except OSError:
-            continue
-        if cg.startswith(APP_SLICE_REL + "/"):
-            top = cg[len(APP_SLICE_REL) + 1:].split("/", 1)[0]
-            if top.endswith(".scope"):
-                found.add(os.path.join(APP_SLICE, top))
-    return found
-
-
-def detect_game_scopes(globs, detect_wine):
-    scopes = set()
-    for path in glob.glob(os.path.join(APP_SLICE, "*.scope")):
-        name = os.path.basename(path)
-        if any(fnmatch.fnmatchcase(name, g) for g in globs):
-            scopes.add(path)
-    if detect_wine:
-        scopes.update(wine_proton_scopes())
-    return scopes
+        cleared_any = False
+        for name in ("dmem.min", "dmem.low"):
+            path = os.path.join(scope, name)
+            value = read_region(path)
+            if value is not None and value > 0:
+                if set_region(path, 0):
+                    cleared_any = True
+        if cleared_any:
+            cleared.append(scope)
+            log(
+                "cleared stale game protection on %s"
+                % os.path.basename(scope),
+            )
+    return {
+        "game_scopes": sorted(current),
+        "protected": protected,
+        "cleared": cleared,
+        "protect_bytes": protect_bytes,
+        "settings": settings,
+    }
 
 
 def main():
-    protect_bytes, globs, detect_wine = load_config()
-    log(
-        "dmem-priority starting; protect=%d MiB, detect_wine_proton=%s, globs=%s"
-        % (protect_bytes // (1024 * 1024), detect_wine, ",".join(globs))
-    )
+    _log_config(*load_config())
+    log("dmem-priority starting")
     while True:
         try:
             ensure_dmem()
-            for scope in detect_game_scopes(globs, detect_wine):
-                if not os.path.isdir(scope):
-                    continue
-                set_region(os.path.join(scope, "dmem.min"), protect_bytes)
-                set_region(os.path.join(scope, "dmem.low"), protect_bytes)
-        except Exception as e:  # keep the daemon alive
-            log(f"ERROR: {e!r}")
+            reconcile_once()
+        except Exception as error:  # keep the daemon alive
+            log(f"ERROR: {error!r}")
         time.sleep(0.5)
 
 

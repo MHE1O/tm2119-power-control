@@ -10,12 +10,21 @@ import re
 import subprocess
 import tempfile
 
-from .desktop import DesktopSession, desktop_sessions, run_as_desktop
+from .display_layout import (
+    DesktopUnavailable,
+    GdctlRunner,
+    SideEffectError,
+    build_gdctl_layout_args,
+    build_gdctl_set_args,
+    combine_display_layouts,
+    parse_display_layout,
+    parse_gdctl_show,
+)
+from .display_scaling import FullscreenScalingController
 
 LOG = logging.getLogger("tm2119-power")
 
 MODE_RE = re.compile(r"^(\d+)x(\d+)@([0-9.]+)$")
-MODE_TOKEN_RE = re.compile(r"\b(\d+x\d+@[0-9.]+)\b")
 XRAY_UNIT = "xray-failover.timer"
 XRAY_DROPIN_NAME = "50-tm2119-battery.conf"
 PROTECTED_USB_IDS = frozenset({"343c:0000"})
@@ -48,12 +57,6 @@ def restore_forced_low_gpu_dpm(paths=(), logger=LOG) -> bool:
     return restored
 
 
-class SideEffectError(RuntimeError):
-    pass
-
-
-class DesktopUnavailable(RuntimeError):
-    pass
 
 
 # ----------------------------------------------------------------------
@@ -65,112 +68,6 @@ def parse_mode(mode: str):
         return None
     width, height, refresh = match.groups()
     return int(width), int(height), float(refresh)
-
-
-def parse_gdctl_show(output: str) -> dict:
-    connector = None
-    current_mode = None
-    modes: list[str] = []
-    layout = {
-        "scale": None,
-        "transform": "normal",
-        "x": 0,
-        "y": 0,
-        "primary": False,
-    }
-    monitor_lines: list[str] = []
-    logical_lines: list[str] = []
-    section = None
-    for line in output.splitlines():
-        stripped = line.strip()
-        if stripped == "Monitors:":
-            section = "monitors"
-            continue
-        if stripped == "Logical monitors:":
-            section = "logical"
-            continue
-        if section == "monitors":
-            monitor_lines.append(line)
-        elif section == "logical":
-            logical_lines.append(line)
-
-    header_re = re.compile(r"Monitor\s+(\S+)")
-    monitor_blocks: list[list[str]] = []
-    block = None
-    for line in monitor_lines:
-        if header_re.search(line):
-            block = [line]
-            monitor_blocks.append(block)
-        elif block is not None:
-            block.append(line)
-
-    builtin_block = None
-    for candidate in monitor_blocks:
-        header = candidate[0]
-        match = header_re.search(header)
-        if match and "(Built-in display)" in header:
-            connector = match.group(1)
-            builtin_block = candidate
-            break
-
-    if builtin_block is not None:
-        for index, line in enumerate(builtin_block):
-            if "Current mode" in line:
-                tail = line.split("Current mode", 1)[1]
-                token = MODE_TOKEN_RE.search(tail)
-                if token:
-                    current_mode = token.group(1)
-                else:
-                    for following in builtin_block[index + 1:index + 4]:
-                        token = MODE_TOKEN_RE.search(following)
-                        if token:
-                            current_mode = token.group(1)
-                            break
-                if current_mode:
-                    break
-        for line in builtin_block:
-            for token in MODE_TOKEN_RE.finditer(line):
-                if token.group(1) not in modes:
-                    modes.append(token.group(1))
-
-    if connector is not None:
-        logical_header_re = re.compile(r"Logical monitor\s+#")
-        logical_blocks: list[list[str]] = []
-        block = None
-        for line in logical_lines:
-            if logical_header_re.search(line):
-                block = [line]
-                logical_blocks.append(block)
-            elif block is not None:
-                block.append(line)
-        connector_re = re.compile(
-            rf"(?<![\w-]){re.escape(connector)}(?![\w-])"
-        )
-        for candidate in logical_blocks:
-            if not any(connector_re.search(line) for line in candidate):
-                continue
-            for line in candidate:
-                match = re.search(r"Position:\s*\((-?\d+),\s*(-?\d+)\)", line)
-                if match:
-                    layout["x"] = int(match.group(1))
-                    layout["y"] = int(match.group(2))
-                match = re.search(r"Scale:\s*([0-9.]+)", line)
-                if match:
-                    layout["scale"] = match.group(1)
-                match = re.search(r"Transform:\s*(\S+)", line)
-                if match:
-                    layout["transform"] = match.group(1)
-                match = re.search(r"Primary:\s*(yes|no)", line)
-                if match:
-                    layout["primary"] = match.group(1) == "yes"
-            break
-
-    return {
-        "connector": connector,
-        "current_mode": current_mode,
-        "modes": modes,
-        "layout": layout,
-    }
 
 
 def choose_same_resolution_60hz(current_mode: str, modes) -> str | None:
@@ -194,26 +91,6 @@ def choose_same_resolution_60hz(current_mode: str, modes) -> str | None:
     return candidates[0][1]
 
 
-def build_gdctl_set_args(connector: str, mode: str, layout: dict | None) -> list[str]:
-    args = [
-        "set", "--logical-monitor",
-        "--monitor", connector,
-        "--mode", mode,
-    ]
-    layout = layout or {}
-    if layout.get("scale") is not None:
-        args.extend(["--scale", str(layout["scale"])])
-    if layout.get("transform"):
-        args.extend(["--transform", str(layout["transform"])])
-    if layout.get("x") is not None:
-        args.extend(["--x", str(layout["x"])])
-    if layout.get("y") is not None:
-        args.extend(["--y", str(layout["y"])])
-    if layout.get("primary"):
-        args.append("--primary")
-    return args
-
-
 class SystemdRunner:
     def __init__(self, command="systemctl"):
         self.command = command
@@ -223,22 +100,6 @@ class SystemdRunner:
             [self.command, *args],
             capture_output=True,
             text=True,
-            timeout=timeout,
-        )
-
-
-class GdctlRunner:
-    def __init__(self, command="gdctl", uid=None):
-        self.command = command
-        self.uid = uid
-
-    def run(self, args: list[str], timeout: float = 10):
-        sessions = desktop_sessions(self.uid)
-        if not sessions:
-            raise DesktopUnavailable("no GNOME desktop session available")
-        return run_as_desktop(
-            [self.command, *args],
-            session=sessions[0],
             timeout=timeout,
         )
 
@@ -263,7 +124,7 @@ class RefreshController:
             "error": None,
         }
 
-    def _run_ok(self, args: list[str]):
+    def _run_ok(self, args):
         try:
             result = self.runner.run(args)
         except FileNotFoundError as error:
@@ -278,25 +139,21 @@ class RefreshController:
     def discover(self) -> dict:
         show = self._run_ok(["show"])
         modes = self._run_ok(["show", "--modes"])
-        parsed = parse_gdctl_show(getattr(show, "stdout", "") or "")
-        mode_output = getattr(modes, "stdout", "") or ""
-        modes_output_parsed = parse_gdctl_show(mode_output)
-        all_modes = list(parsed["modes"])
-        for mode in modes_output_parsed["modes"]:
-            if mode not in all_modes:
-                all_modes.append(mode)
-        if all_modes:
-            parsed["modes"] = all_modes
-        if parsed["current_mode"] is None:
-            parsed["current_mode"] = modes_output_parsed["current_mode"]
-        if not parsed["connector"]:
-            parsed["connector"] = modes_output_parsed["connector"]
-        if parsed["layout"].get("scale") is None:
-            parsed["layout"] = modes_output_parsed["layout"]
-        return parsed
+        show_layout = parse_display_layout(getattr(show, "stdout", "") or "")
+        modes_layout = parse_display_layout(getattr(modes, "stdout", "") or "")
+        layout = combine_display_layouts(show_layout, modes_layout)
+        builtin = layout.builtin_connector
+        if builtin is None:
+            raise SideEffectError("no built-in display found in gdctl output")
+        return {
+            "layout": layout,
+            "connector": builtin.name,
+            "current_mode": builtin.current_mode,
+            "modes": list(builtin.modes),
+        }
 
-    def _apply(self, connector: str, mode: str, layout: dict) -> None:
-        self._run_ok(build_gdctl_set_args(connector, mode, layout))
+    def _apply_mode(self, layout, connector, mode):
+        self._run_ok(build_gdctl_layout_args(layout, {connector: {"mode": mode}}))
 
     def reconcile(self, on_battery: bool, enabled: bool) -> dict:
         inputs = (bool(on_battery), bool(enabled))
@@ -309,16 +166,20 @@ class RefreshController:
 
         if on_battery and enabled:
             if active and state.get("connector") and state.get("target_mode"):
-                # Verify on service start/transition; ordinary reconciles of
-                # the same state do not spawn gdctl again.
+                # Verify/re-assert the target mode on the current layout.
                 try:
                     info = self.discover()
-                    if info.get("current_mode") != state["target_mode"]:
-                        layout = state.get("layout") or info.get("layout") or {}
-                        self._apply(state["connector"], state["target_mode"], layout)
                 except (DesktopUnavailable, SideEffectError) as error:
                     self._fail(f"refresh apply failed: {error}")
                     return self.status()
+                if info.get("current_mode") != state["target_mode"]:
+                    try:
+                        self._apply_mode(
+                            info["layout"], state["connector"], state["target_mode"]
+                        )
+                    except (DesktopUnavailable, SideEffectError) as error:
+                        self._fail(f"refresh apply failed: {error}")
+                        return self.status()
                 self.pending = False
                 self._settled_inputs = inputs
                 self._status.update({
@@ -376,20 +237,17 @@ class RefreshController:
                     "error": None,
                 })
                 return self.status()
-            layout = info.get("layout") or {}
             try:
-                self._apply(connector, target, layout)
+                self._apply_mode(info["layout"], connector, target)
             except (DesktopUnavailable, SideEffectError) as error:
                 self._fail(f"refresh apply failed: {error}")
                 return self.status()
-            record = {
+            self.store.update(**{self.KEY: {
                 "active": True,
                 "connector": connector,
                 "prior_mode": current_mode,
                 "target_mode": target,
-                "layout": layout,
-            }
-            self.store.update(**{self.KEY: record})
+            }})
             self.pending = False
             self._settled_inputs = inputs
             self._status.update({
@@ -403,17 +261,29 @@ class RefreshController:
             })
             return self.status()
 
-        # AC, automatic policy disabled, or stop: restore prior mode.
+        # AC, automatic policy disabled, or stop: restore prior mode on the
+        # current layout (scaling ownership is preserved by reading it fresh).
         if active:
-            try:
-                connector = state.get("connector")
-                prior_mode = state.get("prior_mode")
-                if connector and prior_mode:
-                    self._apply(connector, prior_mode, state.get("layout") or {})
+            connector = state.get("connector")
+            prior_mode = state.get("prior_mode")
+            if not connector or not prior_mode:
                 self.store.remove(self.KEY)
+                self.pending = False
+                self._settled_inputs = inputs
+                self._status.update({
+                    "active": False,
+                    "pending": False,
+                    "target_mode": None,
+                    "error": None,
+                })
+                return self.status()
+            try:
+                info = self.discover()
+                self._apply_mode(info["layout"], connector, prior_mode)
             except (DesktopUnavailable, SideEffectError) as error:
                 self._fail(f"refresh restore failed: {error}")
                 return self.status()
+            self.store.remove(self.KEY)
             self.pending = False
             self._status.update({
                 "active": False,
@@ -446,10 +316,9 @@ class RefreshController:
             return False
         try:
             if stored.get("active") and stored.get("connector") and stored.get("prior_mode"):
-                self._apply(
-                    stored["connector"],
-                    stored["prior_mode"],
-                    stored.get("layout") or {},
+                info = self.discover()
+                self._apply_mode(
+                    info["layout"], stored["connector"], stored["prior_mode"]
                 )
             self.store.remove(self.KEY)
         except (DesktopUnavailable, SideEffectError, OSError) as error:
@@ -462,7 +331,6 @@ class RefreshController:
 
     def status(self) -> dict:
         return {**self._status, "pending": self.pending}
-
 
 # ----------------------------------------------------------------------
 # Brightness cap
@@ -1331,6 +1199,20 @@ class PpdActionController:
         return {**self._status, "pending": self.pending}
 
 
+def default_scaling_status() -> dict:
+    return {
+        "enabled": False,
+        "active": False,
+        "state": "inactive",
+        "pending": False,
+        "connector": None,
+        "prior_scale": None,
+        "current_scale": None,
+        "error": None,
+        "overridden": False,
+    }
+
+
 class SideEffectCoordinator:
     def __init__(
         self,
@@ -1340,6 +1222,7 @@ class SideEffectCoordinator:
         usb: UsbAutosuspendController,
         xray: XrayTimerController,
         ppd_action: PpdActionController,
+        scaling: FullscreenScalingController | None = None,
         logger=LOG,
     ):
         self.refresh = refresh
@@ -1347,10 +1230,44 @@ class SideEffectCoordinator:
         self.usb = usb
         self.xray = xray
         self.ppd_action = ppd_action
+        self.scaling = scaling
         self.log = logger
+        self._optimizulina_state = {
+            "active": False,
+            "fullscreen": False,
+            "sensor_available": False,
+        }
 
-    def reconcile(self, on_battery: bool, config) -> dict:
+    def set_optimizulina_state(
+        self,
+        *,
+        active: bool,
+        fullscreen: bool,
+        sensor_available: bool = True,
+    ) -> None:
+        self._optimizulina_state = {
+            "active": bool(active),
+            "fullscreen": bool(fullscreen),
+            "sensor_available": bool(sensor_available),
+        }
+
+    def reconcile(
+        self,
+        on_battery: bool,
+        config,
+        *,
+        fullscreen: bool | None = None,
+        sensor_available: bool | None = None,
+    ) -> dict:
         automatic = bool(config.automatic_policy)
+        if fullscreen is None:
+            fullscreen = bool(self._optimizulina_state.get("fullscreen", False))
+        else:
+            fullscreen = bool(fullscreen)
+        if sensor_available is None:
+            sensor_available = bool(
+                self._optimizulina_state.get("sensor_available", True)
+            )
         actions = [
             ("refresh", lambda: self.refresh.reconcile(
                 on_battery, automatic and config.refresh_60hz_battery
@@ -1375,6 +1292,14 @@ class SideEffectCoordinator:
                 automatic, config.amdgpu_dpm_enabled
             )),
         ]
+        if self.scaling is not None:
+            actions.insert(1, (
+                "scaling",
+                lambda: self.scaling.reconcile(
+                    fullscreen,
+                    automatic and config.game_disable_fractional_scaling,
+                ),
+            ))
         for name, action in actions:
             try:
                 action()
@@ -1390,6 +1315,11 @@ class SideEffectCoordinator:
             ("xray", lambda: self.xray.reconcile(False, False, 30)),
             ("amdgpu_dpm", lambda: self.ppd_action.reconcile(False, False)),
         ]
+        if self.scaling is not None:
+            actions.insert(1, (
+                "scaling",
+                lambda: self.scaling.reconcile(False, False),
+            ))
         for name, action in actions:
             try:
                 action()
@@ -1398,10 +1328,15 @@ class SideEffectCoordinator:
         return self.status()
 
     def status(self) -> dict:
-        return {
+        side = {
             "refresh": self.refresh.status(),
             "brightness": self.brightness.status(),
             "usb": self.usb.status(),
             "xray": self.xray.status(),
             "amdgpu_dpm": self.ppd_action.status(),
+            "scaling": (
+                self.scaling.status() if self.scaling is not None
+                else default_scaling_status()
+            ),
         }
+        return side

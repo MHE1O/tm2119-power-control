@@ -26,6 +26,7 @@ BOOL_KEYS = {
     "xray_timer_enabled",
     "idle_inhibition_enabled",
     "amdgpu_dpm_enabled",
+    "game_disable_fractional_scaling",
 }
 INT_KEYS = {
     "low_battery_threshold": (0, 100),
@@ -140,6 +141,7 @@ class PolicyConfig:
     xray_timer_battery_interval: int = 30
     idle_inhibition_enabled: bool = True
     amdgpu_dpm_enabled: bool = False
+    game_disable_fractional_scaling: bool = False
     activity_grace_seconds: int = 3
     ec_poll_interval_seconds: int = 2
 

@@ -23,6 +23,7 @@ from .config import (
     validate_policy_values,
 )
 from .desktop import DEFAULT_DESKTOP_USER_FILE, preferred_desktop_username
+from .display_scaling import FullscreenScalingController
 from .side_effects import (
     BrightnessController,
     GdctlRunner,
@@ -610,6 +611,11 @@ class ConflictMigration:
             RefreshController(GdctlRunner(uid=self.desktop_uid), store),
             "Restored saved display refresh mode",
             "could not restore display refresh",
+        )
+        restore_one(
+            FullscreenScalingController(GdctlRunner(uid=self.desktop_uid), store),
+            "Restored saved fullscreen fractional scaling",
+            "could not restore fullscreen fractional scaling",
         )
         return success, messages
 

@@ -15,6 +15,11 @@ const INTERFACE_XML = `
       <arg type="s" name="title" direction="in"/>
       <arg type="s" name="body" direction="in"/>
     </method>
+    <method name="GetFocusedWindowState">
+      <arg type="b" name="fullscreen" direction="out"/>
+      <arg type="u" name="pid" direction="out"/>
+      <arg type="s" name="wm_class" direction="out"/>
+    </method>
   </interface>
 </node>`;
 
@@ -29,6 +34,7 @@ export default class Tm2119PowerOsdExtension extends Extension {
     this._exported = Gio.DBusExportedObject.wrapJSObject(INTERFACE_XML, {
       ShowProfile: (profile, _source) => this._showProfile(profile),
       ShowWarning: (title, body) => this._showWarning(title, body),
+      GetFocusedWindowState: () => this._getFocusedWindowState(),
     });
     this._exported.export(Gio.DBus.session, OBJECT_PATH);
   }
@@ -44,6 +50,41 @@ export default class Tm2119PowerOsdExtension extends Extension {
 
   _showWarning(title, body) {
     this._showOsd('dialog-warning-symbolic', title, body ?? null);
+  }
+
+  _getFocusedWindowState() {
+    try {
+      const window = global.display?.focus_window ?? null;
+      if (!window)
+        return [false, 0, ''];
+      let fullscreen = false;
+      try {
+        fullscreen = typeof window.is_fullscreen === 'function'
+          ? !!window.is_fullscreen()
+          : !!window.fullscreen;
+      } catch (_error) {
+        fullscreen = false;
+      }
+      let pid = 0;
+      try {
+        pid = Number(window.get_pid?.() ?? 0);
+        if (!Number.isFinite(pid) || pid < 0)
+          pid = 0;
+      } catch (_error) {
+        pid = 0;
+      }
+      let wmClass = '';
+      try {
+        wmClass = window.get_wm_class?.() ?? '';
+        if (typeof wmClass !== 'string')
+          wmClass = String(wmClass);
+      } catch (_error) {
+        wmClass = '';
+      }
+      return [fullscreen, Math.trunc(pid), wmClass];
+    } catch (_error) {
+      return [false, 0, ''];
+    }
   }
 
   _showOsd(iconName, title, body) {

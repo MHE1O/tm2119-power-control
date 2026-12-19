@@ -28,14 +28,17 @@ const POLICY_KEYS = [
   'xray_timer_battery_interval',
   'idle_inhibition_enabled',
   'amdgpu_dpm_enabled',
+  'game_disable_fractional_scaling',
   'activity_grace_seconds',
   'ec_poll_interval_seconds',
 ];
 
+// Labels are translated where the UI is built: GNOME Shell 50's extension
+// prefs service does not bind gettext until fillPreferencesWindow().
 const PROFILES = [
-  ['power-saver', _('Power Saver (Eco)')],
-  ['balanced', _('Balanced')],
-  ['performance', _('Performance (Turbo)')],
+  ['power-saver', 'Power Saver (Eco)'],
+  ['balanced', 'Balanced'],
+  ['performance', 'Performance (Turbo)'],
 ];
 
 function callPolicy(method, params, replyType) {
@@ -105,9 +108,21 @@ function statusText(status) {
   const xray = side.xray || {};
   const dpm = side.amdgpu_dpm || {};
   const activity = status.activity || {};
+  const optimizulina = status.optimizulina || {};
   const low = status.low_battery || {};
   const holds = status.holds || {};
+  const scaling = side.scaling || {};
   const usbDevices = Object.keys(usb.active_devices || {}).join(', ') || 'inactive';
+  const optimizulinaText = optimizulina.active
+    ? (optimizulina.fullscreen ? _('Active, fullscreen') : _('Active, windowed'))
+    : _('Inactive');
+  const optimizulinaDetail = [
+    ...(optimizulina.game_scopes || []),
+    ...((optimizulina.game_app_ids || []).map(id => `App ${id}`)),
+  ].join(', ');
+  const scalingText = scaling.active
+    ? _('Active')
+    : (scaling.state || _('Inactive'));
   return [
     `${_('Power source')}: ${status.power_source || 'unknown'} (${status.battery_percentage ?? '?'}%)`,
     `${_('Base profile')}: ${status.base_profile || 'unknown'}`,
@@ -115,11 +130,13 @@ function statusText(status) {
     `${_('Active policy source')}: ${status.active_policy_source || 'unknown'}`,
     `${_('Automatic policy')}: ${status.automatic_policy ? _('Enabled') : _('Disabled')}`,
     `${_('Game activity')}: ${activity.game_active ? (activity.game_app_ids || []).join(', ') || _('Active') : _('Inactive')}`,
+    `${_('Optimizulina')}: ${optimizulinaText}${optimizulinaDetail ? ` (${optimizulinaDetail})` : ''}`,
     `${_('Performance apps')}: ${activity.performance_apps_active ? (activity.performance_app_ids || []).join(', ') : _('Inactive')}`,
     `${_('Idle/screensaver inhibition')}: ${activity.inhibition_active ? _('Active') : _('Inactive')}`,
     `${_('Low battery')}: ${low.active ? _('Power Saver active') : _('Inactive')} (${low.threshold ?? 20}%)`,
     `${_('PPD holds')}: ${holds.own ? _('own active') : _('none')}, ${(holds.external || []).length} external`,
     `${_('Refresh 60 Hz')}: ${refresh.active ? refresh.target_mode || _('Active') : _('Inactive')}`,
+    `${_('Fullscreen scaling')}: ${scalingText}${scaling.error ? ` (${scaling.error})` : ''}`,
     `${_('Brightness cap')}: ${brightness.active ? _('Active') : _('Inactive')} (${brightness.percent ?? 80}%)`,
     `${_('USB autosuspend')}: ${usbDevices}`,
     `${_('Xray timer')}: ${xray.active ? `${xray.interval_seconds ?? 30}s` : _('Inactive')}`,
@@ -318,7 +335,7 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
     this._switch(group, 'automatic_policy', _('Automatic power policy'),
       _('Off leaves the current profile unchanged, releases holds/inhibitions, and restores managed side effects.'));
 
-    const profiles = PROFILES.map(([id, label]) => [id, label]);
+    const profiles = PROFILES.map(([id, label]) => [id, _(label)]);
     this._combo(group, 'ac_profile', _('Default profile on AC'), profiles,
       _('Used when no manual or activity override is active.'));
     this._combo(group, 'battery_profile', _('Default profile on battery'), profiles,
@@ -335,7 +352,7 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
   _buildActivity(page) {
     const group = new Adw.PreferencesGroup({
       title: _('Activity and Low Battery'),
-      description: _('Steam games use a fixed performance hold on AC and leave battery/base profiles unchanged.'),
+      description: _('Optimizulina games (Steam, launchers, and Wine/Proton) use a fixed performance hold on AC and leave battery/base profiles unchanged.'),
     });
     page.add(group);
 
@@ -344,8 +361,8 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
       _('Configured apps hold performance on AC and leave battery/base profiles unchanged.'));
 
     const fixedGameRow = new Adw.ActionRow({
-      title: _('Steam game behavior (fixed)'),
-      subtitle: _('Performance hold on AC; no forced profile change on battery. Not configurable.'),
+      title: _('Optimizulina game behavior (fixed)'),
+      subtitle: _('Performance hold on AC; no forced profile change on battery. Covers Steam, Lutris, Heroic, Bottles, Gamescope, and Wine/Proton games; helpers are excluded. Not configurable.'),
     });
     fixedGameRow.set_activatable(false);
     group.add(fixedGameRow);
@@ -380,6 +397,9 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
     this._switch(group, 'refresh_60hz_battery', _('60 Hz display refresh on battery'),
       _('Disabled by default because GNOME blanks the screen for 2–3 seconds on mode switch. When enabled, switches the built-in panel to a same-resolution 60 Hz mode on battery and restores the prior mode on AC.'));
 
+    this._switch(group, 'game_disable_fractional_scaling', _('Disable fractional scaling during fullscreen games'),
+      _('Opt-in and off by default; applies on AC and battery while a focused fullscreen Optimizulina game runs on the single built-in display. Sets scale to 1 non-persistently (brief display reconfiguration), restores the exact prior scale on focus/fullscreen/sensor loss, game exit, disable, stop, or uninstall, and is skipped with external monitors. Manual scale changes are respected.'));
+
     this._switch(group, 'brightness_cap_enabled', _('Brightness cap on battery'),
       _('Opt-in; caps brightness only when it exceeds the configured percentage.'));
     this._spin(group, 'brightness_cap_percent', _('Brightness cap (%)'), 1, 100,
@@ -399,7 +419,7 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
     this._spin(group, 'xray_timer_battery_interval', _('Xray timer battery interval (seconds)'), 1, 3600,
       _('Default 30 s; restored to the base interval on AC.'));
 
-    this._switch(group, 'idle_inhibition_enabled', _('Inhibit idle and screensaver during Steam games'),
+    this._switch(group, 'idle_inhibition_enabled', _('Inhibit idle and screensaver during Optimizulina games'),
       _('Acquires logind idle and session idle/screensaver inhibitors while a game is active.'));
 
     this._switch(group, 'amdgpu_dpm_enabled', _('Enable PPD amdgpu_dpm action'),
@@ -440,7 +460,7 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
       valign: Gtk.Align.CENTER,
     });
     for (const [id, label] of PROFILES) {
-      const profileButton = new Gtk.Button({label});
+      const profileButton = new Gtk.Button({label: _(label)});
       profileButton.connect('clicked', () => {
         try {
           selectProfile(id);

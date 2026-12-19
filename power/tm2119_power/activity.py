@@ -1,38 +1,19 @@
-"""Steam game and performance-app activity detection through systemd scopes."""
+"""Optimizulina game activity and performance-app detection through systemd scopes."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import re
 import time
 
-STEAM_SCOPE_PATTERNS = (
-    re.compile(r"^app-gnome-steam-.*\.scope$", re.IGNORECASE),
-    re.compile(r"^app-flatpak-com\.valvesoftware\.Steam-.*\.scope$", re.IGNORECASE),
+import optimizulina
+from optimizulina import (
+    DEFAULT_IGNORED_STEAM_PROCESSES,
+    DetectionSettingsCache,
+    is_ignored_process,
+    steam_app_ids_for_process,
 )
-
-# Steam client/helper and Proton system-helper processes that can carry game
-# metadata in their environment or command line but are not the game itself.
-DEFAULT_IGNORED_STEAM_PROCESSES = frozenset({
-    "steam",
-    "steamwebhelper",
-    "steam-runtime-launcher-service",
-    "steam-launch-wrapper",
-    "reaper",
-    "pressure-vessel",
-    "pv-bwrap",
-    "bwrap",
-    "proton",
-    "protonfixes",
-    "wineserver",
-})
-
-_STEAM_LAUNCH_RE = re.compile(r"SteamLaunch\s+AppId=(\d+)")
-_SCOPE_PID_RE = re.compile(r"^(.*)-(\d+)$")
-_USER_SLICE_UID_RE = re.compile(r"user-(\d+)\.slice")
-_SYSTEMD_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
 
 
 @dataclass(frozen=True)
@@ -42,6 +23,8 @@ class SteamActivity:
     pids: tuple[int, ...] = ()
     uids: tuple[int, ...] = ()
     used_fallback: bool = False
+    scopes: tuple[str, ...] = ()
+    pid_scopes: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -52,122 +35,9 @@ class PerfActivity:
     scanned: bool = True
 
 
-def _app_slice_dirs(cgroup_root) -> list[Path]:
-    root = Path(cgroup_root)
-    directories: list[Path] = []
-    try:
-        for candidate in root.glob("user.slice/user-*/user@*/app.slice"):
-            if candidate.is_dir():
-                directories.append(candidate)
-    except OSError:
-        pass
-    if not directories:
-        try:
-            if root.is_dir() and (
-                root.name == "app.slice"
-                or any(child.is_dir() and child.name.endswith(".scope") for child in root.iterdir())
-            ):
-                directories.append(root)
-        except OSError:
-            pass
-    return directories
-
-
-def _scope_pids(scope_dir: Path) -> tuple[int, ...]:
-    path = scope_dir / "cgroup.procs"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return ()
-    pids = []
-    for line in text.splitlines():
-        line = line.strip()
-        if line.isdigit():
-            pids.append(int(line))
-    return tuple(pids)
-
-
-def _scope_uid(scope_dir: Path) -> int | None:
-    for part in scope_dir.parts:
-        match = _USER_SLICE_UID_RE.match(part)
-        if match:
-            return int(match.group(1))
-    return None
-
-
-def _iter_scopes(cgroup_root):
-    for app_slice in _app_slice_dirs(cgroup_root):
-        try:
-            entries = list(app_slice.iterdir())
-        except OSError:
-            continue
-        for entry in entries:
-            if not entry.name.endswith(".scope") or not entry.is_dir():
-                continue
-            yield entry, _scope_pids(entry), _scope_uid(entry)
-
-
-def _read_proc_bytes(proc_root, pid: int, name: str) -> bytes:
-    try:
-        return (Path(proc_root) / str(pid) / name).read_bytes()
-    except OSError:
-        return b""
-
-
-def _decode_cmdline(raw: bytes) -> list[str]:
-    if not raw:
-        return []
-    parts = raw.split(b"\0")
-    if parts and parts[-1] == b"":
-        parts = parts[:-1]
-    return [part.decode("utf-8", "replace") for part in parts]
-
-
-def is_ignored_process(
-    comm: str,
-    args: list[str],
-    ignored_names=DEFAULT_IGNORED_STEAM_PROCESSES,
-) -> bool:
-    ignored = {name.lower() for name in ignored_names}
-    names = {comm.strip().lower()}
-    for arg in args:
-        base = os.path.basename(arg).lower()
-        if base:
-            names.add(base)
-    return bool(names & ignored)
-
-
-def steam_app_ids_for_process(
-    proc_root,
-    pid: int,
-    ignored_names=DEFAULT_IGNORED_STEAM_PROCESSES,
-) -> tuple[str, ...]:
-    comm = _read_proc_bytes(proc_root, pid, "comm").decode("utf-8", "replace").strip()
-    cmdline_raw = _read_proc_bytes(proc_root, pid, "cmdline")
-    args = _decode_cmdline(cmdline_raw)
-    if is_ignored_process(comm, args, ignored_names):
-        return ()
-    environ_raw = _read_proc_bytes(proc_root, pid, "environ")
-    app_ids: list[str] = []
-    for entry in environ_raw.split(b"\0"):
-        if b"=" not in entry:
-            continue
-        key_raw, value_raw = entry.split(b"=", 1)
-        key = key_raw.decode("utf-8", "replace")
-        if key not in ("SteamAppId", "SteamGameId"):
-            continue
-        value = value_raw.decode("utf-8", "replace").strip()
-        if value.isdigit() and int(value) > 0 and value not in app_ids:
-            app_ids.append(value)
-    cmdline_text = " ".join(args)
-    for match in _STEAM_LAUNCH_RE.finditer(cmdline_text):
-        value = match.group(1)
-        if int(value) > 0 and value not in app_ids:
-            app_ids.append(value)
-    return tuple(app_ids)
-
-
 class SteamScanner:
+    """Steam marker/fallback scanner retaining the historical scan semantics."""
+
     def __init__(
         self,
         cgroup_root="/sys/fs/cgroup",
@@ -179,40 +49,92 @@ class SteamScanner:
         self.ignored_names = frozenset(ignored_names)
 
     def scan(self) -> SteamActivity:
-        scopes = list(_iter_scopes(self.cgroup_root))
-        steam_scopes = [
-            item for item in scopes
-            if any(pattern.match(item[0].name) for pattern in STEAM_SCOPE_PATTERNS)
-        ]
-        target_scopes = steam_scopes if steam_scopes else scopes
-        used_fallback = not bool(steam_scopes)
-        app_ids: list[str] = []
-        pids_found: list[int] = []
-        uids_found: list[int] = []
-        for scope_dir, pids, uid in target_scopes:
-            for pid in pids:
-                markers = steam_app_ids_for_process(
-                    self.proc_root, pid, self.ignored_names
-                )
-                if not markers:
-                    continue
-                if pid not in pids_found:
-                    pids_found.append(pid)
-                if uid is not None and uid not in uids_found:
-                    uids_found.append(uid)
-                for marker in markers:
-                    if marker not in app_ids:
-                        app_ids.append(marker)
+        result = optimizulina.scan_steam_markers(
+            self.cgroup_root,
+            self.proc_root,
+            ignored_names=self.ignored_names,
+        )
         return SteamActivity(
-            active=bool(pids_found),
+            active=result.active,
+            app_ids=result.app_ids,
+            pids=result.pids,
+            uids=result.uids,
+            used_fallback=result.used_fallback,
+            scopes=result.scopes,
+        )
+
+
+class UnifiedGameScanner:
+    """Single Optimizulina game scanner combining Steam markers and shared rules."""
+
+    def __init__(
+        self,
+        cgroup_root="/sys/fs/cgroup",
+        proc_root="/proc",
+        *,
+        ignored_names=DEFAULT_IGNORED_STEAM_PROCESSES,
+        settings_path=None,
+        settings_cache=None,
+        app_slice_dirs=None,
+        steam_scanner=None,
+    ):
+        self.cgroup_root = Path(cgroup_root)
+        self.proc_root = Path(proc_root)
+        self.ignored_names = frozenset(ignored_names)
+        self.settings_cache = settings_cache or DetectionSettingsCache(settings_path)
+        self.app_slice_dirs = app_slice_dirs
+        self.steam_scanner = steam_scanner or SteamScanner(
+            self.cgroup_root, self.proc_root, self.ignored_names
+        )
+
+    def scan(self) -> SteamActivity:
+        steam = self.steam_scanner.scan()
+        settings = self.settings_cache.get()
+        detected = optimizulina.detect_games(
+            self.cgroup_root,
+            self.proc_root,
+            settings=settings,
+            app_slice_dirs=self.app_slice_dirs,
+            ignored_names=self.ignored_names,
+        )
+        scopes: list[str] = list(steam.scopes)
+        for name in detected.game_scopes:
+            if name not in scopes:
+                scopes.append(name)
+        app_ids: list[str] = list(steam.app_ids)
+        for marker in detected.app_ids:
+            if marker not in app_ids:
+                app_ids.append(marker)
+        pids: list[int] = list(steam.pids)
+        for pid in detected.pids:
+            if pid not in pids:
+                pids.append(pid)
+        uids: list[int] = list(steam.uids)
+        for uid in detected.uids:
+            if uid not in uids:
+                uids.append(uid)
+        pid_scopes: list[tuple[int, str]] = list(detected.pid_scopes)
+        mapped = {pid for pid, _scope in pid_scopes}
+        for pid in steam.pids:
+            if pid in mapped:
+                continue
+            if len(scopes) == 1:
+                pid_scopes.append((pid, scopes[0]))
+                mapped.add(pid)
+        return SteamActivity(
+            active=bool(steam.active or detected.active),
             app_ids=tuple(app_ids),
-            pids=tuple(pids_found),
-            uids=tuple(uids_found),
-            used_fallback=used_fallback,
+            pids=tuple(pids),
+            uids=tuple(uids),
+            used_fallback=bool(steam.active and steam.used_fallback),
+            scopes=tuple(scopes),
+            pid_scopes=tuple(pid_scopes),
         )
 
 
 class SteamActivityTracker:
+    """Grace tracker shared by all Optimizulina game detection sources."""
+
     def __init__(self, scanner, grace_seconds: float = 3.0, clock=time.monotonic):
         self.scanner = scanner
         self.grace_seconds = grace_seconds
@@ -221,6 +143,8 @@ class SteamActivityTracker:
         self.app_ids: tuple[str, ...] = ()
         self.pids: tuple[int, ...] = ()
         self.uids: tuple[int, ...] = ()
+        self.scopes: tuple[str, ...] = ()
+        self.pid_scopes: tuple[tuple[int, str], ...] = ()
         self.used_fallback = False
         self._empty_since: float | None = None
 
@@ -232,6 +156,8 @@ class SteamActivityTracker:
         self.app_ids = ()
         self.pids = ()
         self.uids = ()
+        self.scopes = ()
+        self.pid_scopes = ()
         self.used_fallback = False
         self._empty_since = None
 
@@ -245,6 +171,8 @@ class SteamActivityTracker:
             self.app_ids = result.app_ids
             self.pids = result.pids
             self.uids = result.uids
+            self.scopes = tuple(getattr(result, "scopes", ()) or ())
+            self.pid_scopes = tuple(getattr(result, "pid_scopes", ()) or ())
             self.used_fallback = result.used_fallback
             self._empty_since = None
         elif self.active:
@@ -257,25 +185,8 @@ class SteamActivityTracker:
         return self.active
 
 
-def _unescape_systemd_name(value: str) -> str:
-    def replace(match):
-        return chr(int(match.group(1), 16))
-
-    return _SYSTEMD_ESCAPE_RE.sub(replace, value)
-
-
 def _scope_app_id(scope_name: str) -> str | None:
-    if not scope_name.startswith("app-") or not scope_name.endswith(".scope"):
-        return None
-    stem = scope_name[len("app-"):-len(".scope")]
-    match = _SCOPE_PID_RE.match(stem)
-    if match:
-        stem = match.group(1)
-    if stem.startswith("flatpak-"):
-        return _unescape_systemd_name(stem[len("flatpak-"):])
-    if stem.startswith("gnome-"):
-        return _unescape_systemd_name(stem[len("gnome-"):])
-    return _unescape_systemd_name(stem)
+    return optimizulina.scope_app_id(scope_name)
 
 
 class PerfAppDetector:
@@ -365,7 +276,7 @@ class PerfAppDetector:
                     id_map[candidate].append(configured)
         matched: list[str] = []
         matched_scopes: list[str] = []
-        for scope_dir, pids, _uid in _iter_scopes(self.cgroup_root):
+        for scope_dir, pids, _uid in optimizulina.iter_scopes(self.cgroup_root):
             if not pids:
                 continue
             app_id = _scope_app_id(scope_dir.name)
