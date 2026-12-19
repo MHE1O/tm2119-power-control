@@ -151,6 +151,11 @@ The installed OSD extension SHALL expose a session D-Bus method reporting whethe
 - **WHEN** the display configuration has more than one logical monitor, or the focused fullscreen game is on an external monitor
 - **THEN** Optimizulina may report the game as fullscreen but the daemon makes no scaling change to the built-in panel or other monitors
 
+#### Scenario: Display layout change during fullscreen is re-evaluated
+
+- **WHEN** a focused fullscreen Optimizulina game starts with an external monitor attached (so scaling is skipped) and the display configuration later becomes the single built-in logical monitor while the game remains fullscreen and focused
+- **THEN** the daemon re-evaluates at a bounded interval and applies scale 1 without waiting for an unrelated power, profile, or activity event
+
 ### Requirement: Fullscreen scaling restoration and safety
 
 The daemon SHALL restore the exact saved fractional scale and layout when the game loses fullscreen or focus, the fullscreen sensor becomes unavailable, the game exits, or when the switch, automatic policy, or service stops or uninstalls, and SHALL reconcile stale saved state at startup. It SHALL not overwrite a scale the user changed manually during a game, SHALL coordinate with the 60 Hz refresh side effect, and SHALL record apply failures as pending without blocking profile switching.
