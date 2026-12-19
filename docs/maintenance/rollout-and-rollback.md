@@ -57,7 +57,8 @@ Any unexpected difference is a reason to stop and inspect before deploying.
 
    The installer requests sudo, updates dependencies, rebuilds/installs the patched
    PPD binary, provisions fixed distribution RADV packages when needed, installs ACPI
-   sources/DKMS registration, migrates conflicts, reinstalls the OSD extension, and
+   sources/DKMS registration, installs the shared `optimizulina.py` copy, migrates
+   conflicts, reinstalls the OSD extension (including `GetFocusedWindowState`), and
    restarts `tm2119-power-profile.service`. Re-running is idempotent and preserves
    `policy.conf` and recorded conflict originals.
 3. Verify (read-only):
@@ -72,6 +73,12 @@ Any unexpected difference is a reason to stop and inspect before deploying.
    tm2119-cu-fix check
    ```
 
+   `status` should show the new `Optimizulina` and `Fullscreen scaling` lines when the
+   new version is running. `game_disable_fractional_scaling` remains off by default;
+   live validation of scale-1/restore and the `xwayland-native-scaling` trial are
+   separate user-approved checks (see
+   [`../user/troubleshooting.md`](../user/troubleshooting.md#fullscreen-scaling-and-native-scaling-trial)).
+
 4. Confirm `dmem-priority` was not touched: service state and hashes still match the
    preflight baseline. The live state snapshot description in
    [`../operations/laptop-state.md`](../operations/laptop-state.md) may be updated in a
@@ -84,7 +91,8 @@ Any unexpected difference is a reason to stop and inspect before deploying.
   preserved, so reinstall restores the previous behavior without losing user settings.
 - **Full uninstall:** run `./uninstall.sh` from the main checkout. It restores recorded
   falcond/auto-power-profile/GSD/`amdgpu_dpm` states and managed side effects even when
-  the service is already stopped; removes the utility's DKMS registration, helpers,
+  the service is already stopped (including saved fullscreen scaling from
+  `runtime-state.json`); removes the utility's DKMS registration, helpers,
   policy/config/state, D-Bus/polkit/prefs integration, and OSD extension; and leaves
   fixed distribution RADV drivers installed and untouched. On any restoration or
   cleanup failure it exits non-zero and preserves recovery state for retry; fix the
@@ -108,13 +116,17 @@ the component overview/hashes are in
 [`../../dmem-priority/README.md`](../../dmem-priority/README.md).
 
 - **Deploy:** `sudo ./dmem-priority/install.sh` preserves an existing
-  `/etc/dmem-priority.conf`, installs daemon/unit with fixed modes, runs
+  `/etc/dmem-priority.conf`, installs the daemon plus its self-contained
+  `/usr/local/lib/dmem-priority/optimizulina.py` detector copy and unit with fixed
+  modes, runs
   `systemctl daemon-reload`, enables/restarts `dmem-priority.service`, and prints the
   reboot caveat. Then confirm `systemctl is-enabled dmem-priority` and
-  `systemctl is-active dmem-priority`, and compare `sha256sum` of the three installed
-  artifacts against `dmem-priority/README.md`.
+  `systemctl is-active dmem-priority`, and compare `sha256sum` of the installed daemon,
+  unit, config, and detector copy against `dmem-priority/README.md` (and the deployed
+  power copy at `/usr/local/lib/tm2119-power/optimizulina.py` against the repo source).
 - **Rollback:** `sudo ./dmem-priority/uninstall.sh` disables/stops the service,
-  removes the three artifacts, and reloads systemd. The manual fallback is in
+  removes the artifacts including `/usr/local/lib/dmem-priority/optimizulina.py`, and
+  reloads systemd. The manual fallback is in
   [`../operations/dmem-game-vram-priority.md`](../operations/dmem-game-vram-priority.md);
   do not manually remove files unless the component script cannot run and the user
   approves.

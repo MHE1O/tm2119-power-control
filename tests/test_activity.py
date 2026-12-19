@@ -11,6 +11,7 @@ from tm2119_power.activity import (
     SteamActivity,
     SteamActivityTracker,
     SteamScanner,
+    UnifiedGameScanner,
     steam_app_ids_for_process,
 )
 from tm2119_power.inhibit import InhibitionManager
@@ -293,6 +294,98 @@ class InhibitionManagerTests(unittest.TestCase):
         manager.reconcile(True, 1000)
         self.assertFalse(manager.active)
         self.assertEqual(client.acquired, [])
+
+
+class UnifiedGameScannerTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = Fixture()
+        self.conf = self.fixture.root / "dmem-priority.conf"
+        self.conf.write_text("")
+
+    def tearDown(self):
+        self.fixture.cleanup()
+
+    def scanner(self):
+        return UnifiedGameScanner(
+            self.fixture.cgroup,
+            self.fixture.proc,
+            settings_path=self.conf,
+        )
+
+    def test_launcher_and_wine_games_are_detected_with_uids(self):
+        self.fixture.process(401, "lutris", ["/usr/bin/lutris"])
+        self.fixture.scope("app-gnome-lutris-1.scope", [401])
+        self.fixture.process(402, "wine64-preloader", ["/usr/bin/wine64-preloader"])
+        self.fixture.scope("app-gnome-mygame-2.scope", [402])
+        result = self.scanner().scan()
+        self.assertTrue(result.active)
+        self.assertEqual(
+            set(result.scopes),
+            {"app-gnome-lutris-1.scope", "app-gnome-mygame-2.scope"},
+        )
+        self.assertEqual(result.uids, (1000,))
+        self.assertEqual(
+            set(result.pid_scopes),
+            {(401, "app-gnome-lutris-1.scope"), (402, "app-gnome-mygame-2.scope")},
+        )
+
+    def test_flatpak_steam_scope_only_while_marked_game_runs(self):
+        self.fixture.process(403, "steamwebhelper", ["/steamwebhelper", "SteamAppId=0"])
+        self.fixture.scope("app-flatpak-com.valvesoftware.Steam-77.scope", [403])
+        self.assertFalse(self.scanner().scan().active)
+        self.fixture.process(404, "game.exe", ["/game/game.exe"], {"SteamAppId": "730"})
+        (self.fixture.app_slice / "app-flatpak-com.valvesoftware.Steam-77.scope" / "cgroup.procs").write_text("404\n")
+        result = self.scanner().scan()
+        self.assertTrue(result.active)
+        self.assertIn("app-flatpak-com.valvesoftware.Steam-77.scope", result.scopes)
+        self.assertEqual(result.app_ids, ("730",))
+
+    def test_helper_only_scopes_do_not_activate(self):
+        self.fixture.process(405, "protonfixes", ["/opt/protonfixes/run.py"])
+        self.fixture.process(406, "steamwebhelper", ["/steamwebhelper"])
+        self.fixture.scope("app-gnome-steam-123.scope", [405, 406])
+        self.fixture.process(407, "dsh", ["/opt/dsh/dsh"])
+        self.fixture.scope("app-gnome-dsh-1.scope", [407])
+        result = self.scanner().scan()
+        self.assertFalse(result.active)
+        self.assertEqual(result.app_ids, ())
+        self.assertEqual(result.scopes, ())
+
+    def test_cross_source_handoff_inside_grace_and_uid(self):
+        self.fixture.process(410, "game.exe", ["/game/game.exe"], {"SteamAppId": "100"})
+        self.fixture.scope("app-gnome-steam-1.scope", [410])
+        scanner = self.scanner()
+        clock = {"now": 0.0}
+        tracker = SteamActivityTracker(scanner, grace_seconds=3.0, clock=lambda: clock["now"])
+        self.assertTrue(tracker.update())
+        self.assertEqual(tracker.uids, (1000,))
+        self.assertIn("app-gnome-steam-1.scope", tracker.scopes)
+        # Hand off from a Steam source to a Lutris/Wine source within grace.
+        (self.fixture.app_slice / "app-gnome-steam-1.scope" / "cgroup.procs").write_text("")
+        self.fixture.process(411, "wine64-preloader", ["/usr/bin/wine64-preloader"])
+        self.fixture.scope("app-gnome-lutris-9.scope", [411])
+        clock["now"] = 1.0
+        self.assertTrue(tracker.update())
+        self.assertEqual(tracker.scopes, ("app-gnome-lutris-9.scope",))
+        self.assertEqual(tracker.uids, (1000,))
+        # After the replacement also exits, grace expires and activity ends.
+        (self.fixture.app_slice / "app-gnome-lutris-9.scope" / "cgroup.procs").write_text("")
+        clock["now"] = 2.0
+        self.assertTrue(tracker.update())
+        clock["now"] = 5.1
+        self.assertFalse(tracker.update())
+        self.assertEqual(tracker.scopes, ())
+
+    def test_settings_toggle_disables_wine_scan_only(self):
+        self.conf.write_text("DETECT_WINE_PROTON=0\n")
+        self.fixture.process(420, "wine64-preloader", ["/usr/bin/wine64-preloader"])
+        self.fixture.scope("app-gnome-wineapp-1.scope", [420])
+        self.assertFalse(self.scanner().scan().active)
+        self.fixture.process(421, "lutris", ["/usr/bin/lutris"])
+        self.fixture.scope("app-gnome-lutris-2.scope", [421])
+        result = self.scanner().scan()
+        self.assertTrue(result.active)
+        self.assertEqual(result.scopes, ("app-gnome-lutris-2.scope",))
 
 
 if __name__ == "__main__":

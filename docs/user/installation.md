@@ -67,7 +67,8 @@ The installer:
    `/usr/local/lib/tm2119-power/acpi_call.ko` fallback copy are migrated/removed so
    automatic provisioning is the single path.
 7. Installs `/usr/local/bin/tm2119-acpi-provision` and enables the root policy
-   service, `/usr/local/bin/tm2119-power-profile`, its Python modules, and service
+   service, `/usr/local/bin/tm2119-power-profile`, its Python modules including the
+   shared `/usr/local/lib/tm2119-power/optimizulina.py` detector copy, and service
    pre-start hooks that recover `acpi_call` and verify every installed RADV driver
    path before startup.
 8. Installs the system D-Bus policy (`/etc/dbus-1/system.d/org.tm2119.PowerPolicy.conf`),
@@ -83,9 +84,9 @@ The installer:
    supported PPD `amdgpu_dpm` action at its recorded state unless
    `amdgpu_dpm_enabled` is enabled (default off).
 10. Installs/updates the `xiaomi-power-osd@mhe10` extension (OSD plus `prefs.js`
-    settings UI and `ShowWarning`) and keeps it enabled. If the running GNOME Shell
-    cannot enable the newly copied extension yet, installation continues and warns
-    that a logout/login may be needed.
+    settings UI, `ShowWarning`, and `GetFocusedWindowState`) and keeps it enabled. If
+    the running GNOME Shell cannot enable the newly copied extension yet, installation
+    continues and warns that a logout/login may be needed.
 11. Starts `tm2119-power-profile.service` after migration and verifies that it owns
     `org.tm2119.PowerPolicy`.
 
@@ -196,7 +197,7 @@ cd tm2119-power-control && ./uninstall.sh
 `uninstall.sh` stops `tm2119-power-profile.service` (triggering SIGTERM cleanup),
 then the migration helper restores recorded
 falcond/auto-power-profile/GSD/`amdgpu_dpm` states and restores active
-refresh/brightness/USB/xray side effects directly from
+refresh/fullscreen-scaling/brightness/USB/xray side effects directly from
 `/var/lib/tm2119-power/runtime-state.json` even when the service is already stopped.
 It removes only the utility's DKMS registration (`tm2119_acpi_call/1.2.2`), its
 source/build artifacts, `/usr/local/bin/tm2119-acpi-provision`, every recorded

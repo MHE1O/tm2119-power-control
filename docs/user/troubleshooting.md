@@ -88,6 +88,69 @@ path is verified upstream-fixed.
   `*_enabled` setting and the journal; on AC/disable/stop/uninstall the daemon restores
   the saved prior state.
 
+## Fullscreen scaling and native-scaling trial
+
+`game_disable_fractional_scaling` is opt-in and off by default. When debugging it,
+check the `Optimizulina` and `Fullscreen scaling` lines from
+`tm2119-power-profile status` and the service journal.
+
+- **Scale does not change to 1:** confirm automatic policy and
+  `game_disable_fractional_scaling` are enabled, a focused fullscreen Optimizulina
+  game is reported (`Optimizulina: active, fullscreen`), the display has a single
+  built-in logical monitor, and the current scale is fractional. Multi-monitor
+  layouts, integer scales, windowed/unfocused games, and non-game fullscreen windows
+  intentionally leave scaling unchanged.
+- **Scale stays at 1 or was not restored:** the journal logs restore failures and
+  retries (`Fullscreen scaling: pending ... [retry pending]`). If you changed the
+  scale manually during the game, the daemon deliberately does not overwrite it and
+  clears the saved state. A stopped service restores from saved
+  `fullscreen_scaling` state on the next start; uninstall restores it directly. If a
+  restoration fails, uninstall exits non-zero and keeps the saved state for retry.
+  Because display changes are non-persistent, logout/reboot is the final display
+  fallback.
+- **`Fullscreen scaling: overridden`:** this is the manual-change latch for the
+  current fullscreen session; lose fullscreen or toggle the switch off to clear it.
+- **Sensor unavailable diagnostics:** the extension must be installed and enabled with
+  `GetFocusedWindowState` (re-copying the extension while Shell is running may need a
+  logout/login). Without the extension the daemon falls back to X11/EWMH under the
+  desktop user's `DISPLAY`/Xauthority; if neither source answers it logs a diagnostic
+  and does not change scaling while profile switching continues.
+
+### Native `xwayland-native-scaling` trial (user-approved, logout required)
+
+This optional trial can remove compositor overhead for XWayland titles without
+changing the display scale. It is **not** run by the installer, tests, or docs work;
+perform it yourself during an explicitly approved session. The fullscreen scaling
+toggle remains the fallback either way.
+
+1. Save the current value: `gsettings get org.gnome.mutter experimental-features`.
+2. Add `xwayland-native-scaling` to the existing list, for example:
+   `gsettings set org.gnome.mutter experimental-features "['xwayland-native-scaling']"`
+   (keep any features already listed; add `scale-monitor-framebuffer` if needed).
+3. Log out and back in, launch a fullscreen game, and compare sharpness and
+   performance (for example with the fullscreen scaling toggle off, then on).
+4. Revert by restoring the saved value with `gsettings set org.gnome.mutter
+   experimental-features "<saved value>"`, then log out and back in.
+
+If the trial causes rendering or input problems, revert immediately and log out/in;
+rolling back the feature code is the normal revert plus reinstall/uninstall flow. See
+[`../architecture/optimizulina.md`](../architecture/optimizulina.md#native-scaling-trial-and-rollback).
+
+## dmem-priority and game detection
+
+- Both the power daemon and `dmem-priority` use the same Optimizulina game set and
+  reload `EXTRA_GAME_GLOBS` and `DETECT_WINE_PROTON` from `/etc/dmem-priority.conf`
+  when the file changes (`PROTECT_MIB` is dmem-only). `DETECT_WINE_PROTON=0` disables
+  Wine/Proton process detection for all reactions; launcher globs and Steam markers
+  still apply.
+- ProtonFixes, Steam client/helper, and DSH scopes are not games and are not
+  protected; stale game protection for the dmem VRAM region is cleared at startup and
+  when a scope leaves the game set. Logs report cleared stale protection.
+- `dmem-priority` remains an independent service with its own unit, config, and
+  installer; root power-control install/uninstall never manages it. Redeploying it
+  requires explicit consent and carries the reboot caveat; see
+  [`../operations/dmem-game-vram-priority.md`](../operations/dmem-game-vram-priority.md).
+
 ## Conflict and uninstall failures
 
 If `uninstall.sh` reports a restoration or cleanup failure, it exits non-zero and

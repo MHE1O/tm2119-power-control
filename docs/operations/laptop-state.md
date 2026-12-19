@@ -86,6 +86,13 @@ The config content is the default `PROTECT_MIB=1536`, `DETECT_WINE_PROTON=1`, em
 `EXTRA_GAME_GLOBS=`. The service state was unchanged before and after the snapshot:
 `enabled` and `active`.
 
+The table above records the live 2026-12-19 snapshot. The maintained repository copy
+was later updated by `optimizulina-fullscreen-scaling` to use the shared Optimizulina
+detector (`/usr/local/lib/dmem-priority/optimizulina.py`), clear protection when a
+scope leaves the game set, and reconcile stale startup protection; those live files
+were **not** changed and still match the hashes above. The repository hashes and the
+redeploy/rollback note are in [`../../dmem-priority/README.md`](../../dmem-priority/README.md).
+
 ## Read-only health checks
 
 The commands below only read service state, files, and snapshots; none applies

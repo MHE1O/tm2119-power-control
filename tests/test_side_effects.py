@@ -195,8 +195,9 @@ class RefreshTests(unittest.TestCase):
             controller.reconcile(True, True)
             runner.commands.clear()
             self.assertTrue(controller.restore_saved_state())
-            self.assertEqual(len(runner.commands), 1)
-            self.assertIn("2880x1800@90.001", runner.commands[0])
+            set_commands = [cmd for cmd in runner.commands if cmd and cmd[0] == "set"]
+            self.assertEqual(len(set_commands), 1)
+            self.assertIn("2880x1800@90.001", set_commands[0])
             self.assertNotIn("refresh", store.load())
 
     def test_restore_saved_state_failure_keeps_state(self):

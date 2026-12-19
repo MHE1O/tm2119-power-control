@@ -6,7 +6,7 @@ import logging
 import signal
 import time
 
-from .activity import PerfAppDetector, SteamActivityTracker, SteamScanner
+from .activity import PerfAppDetector, SteamActivityTracker, UnifiedGameScanner
 from .adapters import (
     DISPLAY_DEVICE_PATH,
     PPD_DEST,
@@ -25,6 +25,8 @@ from .daemon import (
 )
 from .dbus_api import BUS_NAME, OBJECT_PATH, PolicyDBusObject
 from .desktop import preferred_desktop_home
+from .display_scaling import FullscreenScalingController
+from .fullscreen_sensor import FullscreenSensor
 from .inhibit import DbusInhibitionClient, InhibitionManager
 from .side_effects import (
     BrightnessController,
@@ -53,6 +55,7 @@ def _build_core(backend, system_bus):
     conflict_store = JsonStateStore(conflict_state_path())
     side_effects = SideEffectCoordinator(
         refresh=RefreshController(GdctlRunner(), runtime_store),
+        scaling=FullscreenScalingController(GdctlRunner(), runtime_store),
         brightness=BrightnessController(runtime_store),
         usb=UsbAutosuspendController(runtime_store),
         xray=XrayTimerController(SystemdRunner(), runtime_store),
@@ -66,7 +69,7 @@ def _build_core(backend, system_bus):
     inhibition = InhibitionManager(
         DbusInhibitionClient(system_bus=system_bus)
     )
-    scanner = SteamScanner()
+    scanner = UnifiedGameScanner()
     core = PowerDaemonCore(
         ppd=ppd,
         upower=upower,
@@ -78,6 +81,7 @@ def _build_core(backend, system_bus):
         perf_detector=PerfAppDetector(home=preferred_desktop_home()),
         inhibition=inhibition,
         side_effects=side_effects,
+        fullscreen_sensor=FullscreenSensor(),
     )
     return core, side_effects
 
@@ -269,6 +273,7 @@ def run_daemon(backend):
         coalescer.request(reason)
 
     core.schedule_reconcile = request_reconcile
+    core._sensor_async = True
 
     wiring = RuntimeEventWiring(
         system_bus,
@@ -364,6 +369,17 @@ def run_daemon(backend):
 
     GLib.timeout_add_seconds(1, ec_tick)
 
+    def fullscreen_tick():
+        if shutting_down["done"]:
+            return False
+        try:
+            core.poll_fullscreen()
+        except Exception as error:  # noqa: BLE001
+            LOG.warning("Fullscreen sensor poll failed: %s", error)
+        return True
+
+    GLib.timeout_add(500, fullscreen_tick)
+
     def side_effect_retry_tick():
         if shutting_down["done"]:
             return False
@@ -371,6 +387,7 @@ def run_daemon(backend):
             bool(getattr(controller, "pending", False))
             for controller in (
                 side_effects.refresh,
+                side_effects.scaling,
                 side_effects.brightness,
                 side_effects.usb,
                 side_effects.xray,

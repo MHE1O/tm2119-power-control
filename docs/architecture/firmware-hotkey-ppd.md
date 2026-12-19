@@ -36,10 +36,17 @@ STNM poll.
   events without an STNM change.
 - Keeps a 2 s (configurable via `ec_poll_interval_seconds`) EC STNM fallback poll for
   EC-only changes; unchanged state produces no profile application or OSD.
+- Runs a bounded fullscreen-sensor poll (0.5–1 s target, ≤ 1 s timeout, no overlap,
+  isolated from the main loop) **only while an Optimizulina game is active** and
+  automatic policy is on, regardless of the fullscreen-scaling switch, so
+  `optimizulina.fullscreen` stays accurate. `gdctl show` is cached around display
+  transitions instead of running on every poll; idle paths spawn no helper. A hung
+  sensor does not block PPD/UPower policy handling. See
+  [`optimizulina.md`](optimizulina.md#fullscreen-sensor).
 - Coalesces all PPD/UPower event notifications through a single GLib idle
   reconciliation, suppressing duplicate self-originated notifications.
 - Installs `SIGTERM`/`SIGINT` handlers that release PPD holds and inhibitions and
-  restore managed side effects before exit.
+  restore managed side effects (including fullscreen scaling) before exit.
 - If D-Bus/GLib or a listener is unavailable, logs the failure and falls back to a
   low-frequency poll so the service still starts and applies policy.
 
@@ -81,7 +88,7 @@ used for `amdgpu_dpm`. The daemon writes `ActiveProfile` via
 `org.freedesktop.DBus.Properties.Set` and models PPD's no-op when the requested
 profile equals the effective profile.
 
-- AC-only game and performance-app overrides use
+- AC-only Optimizulina game and performance-app overrides use
   `HoldProfile("performance", ..., "tm2119-power-profile")`; power-saver wins when
   multiple holds exist, and releasing the last hold restores PPD's selected base.
 - The daemon identifies its own holds by `ApplicationId` because PPD does not expose

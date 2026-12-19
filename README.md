@@ -5,8 +5,10 @@ XMCC2119)** with a Ryzen 6000 Rembrandt APU.
 
 It connects Xiaomi's firmware profile table to GNOME: **Fn+K**, GNOME Quick
 Settings, hardware power limits, CPU energy-performance preference,
-Steam/performance-app activity overrides, low-battery rules, managed battery side
-effects, and a native GNOME Shell OSD stay synchronized in both directions.
+Optimizulina game detection (Steam/Flatpak, launchers, and Wine/Proton),
+performance-app overrides, low-battery rules, managed battery side effects, opt-in
+fullscreen fractional-scaling control, and a native GNOME Shell OSD stay synchronized
+in both directions.
 
 > **Model-specific software:** use only on TM2119 / XMCC2119. The ACPI methods and
 > profile values are not generic Xiaomi laptop controls.
@@ -18,12 +20,17 @@ effects, and a native GNOME Shell OSD stay synchronized in both directions.
   on battery).
 - **Turbo / Performance:** 54 W slow PPT, 65 W fast PPT, `performance` EPP.
 - One automatic power-policy owner: default AC `balanced`, battery `power-saver`,
-  manual selection precedence, optional remembered manual profiles, Steam game and
+  manual selection precedence, optional remembered manual profiles, one Optimizulina
+  game set for Steam/Flatpak, launcher, and Wine/Proton games plus separate
   performance-app overrides with AC-only PPD `performance` holds, and configurable
   low-battery `power-saver` rule (default 20%).
 - Managed battery side effects (opt-in refresh 60 Hz and brightness cap, USB
-  autosuspend whitelist, `xray-failover.timer` drop-in, opt-in PPD `amdgpu_dpm`),
-  OSD-only notifications, extension settings UI, and a validated D-Bus API.
+  autosuspend whitelist, `xray-failover.timer` drop-in, opt-in PPD `amdgpu_dpm`, and
+  opt-in fullscreen fractional scaling to 1), OSD-only notifications, extension
+  settings UI, and a validated D-Bus API.
+- One canonical Optimizulina game set shared with the optional `dmem-priority` VRAM
+  protection service (self-contained detector copy; shared detection settings in
+  `/etc/dmem-priority.conf`).
 - Event-driven synchronization through PPD/UPower signals and ACPI generic-netlink;
   automatic dependencies, patched PPD build, DKMS `acpi_call`, fixed-distribution RADV
   provisioning, conflict migration, CLI, and OSD extension installation on Arch Linux,
@@ -36,7 +43,8 @@ effects, and a native GNOME Shell OSD stay synchronized in both directions.
 | Power-policy daemon, CLI, side effects, migration | `power/tm2119_power/`, `scripts/`, `systemd/` | [`docs/user/usage.md`](docs/user/usage.md), [`docs/architecture/overview.md`](docs/architecture/overview.md) |
 | OSD extension and settings UI | `gnome-extension/xiaomi-power-osd@mhe10/` | [`docs/user/configuration.md`](docs/user/configuration.md), [`docs/architecture/overview.md`](docs/architecture/overview.md) |
 | Installer, update, and uninstaller | `install.sh`, `uninstall.sh`, `scripts/`, `acpi/`, `acpi-call/`, `patches/` | [`docs/user/installation.md`](docs/user/installation.md), [`docs/architecture/install-and-state.md`](docs/architecture/install-and-state.md) |
-| `dmem-priority` (optional, separate root component) | `dmem-priority/` | [`dmem-priority/README.md`](dmem-priority/README.md), [`docs/operations/dmem-game-vram-priority.md`](docs/operations/dmem-game-vram-priority.md) |
+| `dmem-priority` (optional, separate root component) | `dmem-priority/` + shared `power/optimizulina.py` copy | [`dmem-priority/README.md`](dmem-priority/README.md), [`docs/operations/dmem-game-vram-priority.md`](docs/operations/dmem-game-vram-priority.md) |
+| Optimizulina gaming layer | `power/optimizulina.py`, `power/tm2119_power/`, `gnome-extension/`, `dmem-priority/` | [`docs/architecture/optimizulina.md`](docs/architecture/optimizulina.md) |
 | Developer measurement tool | `tools/` | [`tools/README.md`](tools/README.md) |
 | Docs and OpenSpec change history | `docs/`, `openspec/` | [`CONTRIBUTING.md`](CONTRIBUTING.md), [`docs/maintenance/openspec.md`](docs/maintenance/openspec.md) |
 
@@ -102,7 +110,7 @@ and has its own scripts and consent requirements; see
 | Area | Docs |
 | --- | --- |
 | User guide | [`installation.md`](docs/user/installation.md) · [`configuration.md`](docs/user/configuration.md) · [`usage.md`](docs/user/usage.md) · [`troubleshooting.md`](docs/user/troubleshooting.md) |
-| Architecture | [`overview.md`](docs/architecture/overview.md) · [`firmware-hotkey-ppd.md`](docs/architecture/firmware-hotkey-ppd.md) · [`radv-cu-fix.md`](docs/architecture/radv-cu-fix.md) · [`install-and-state.md`](docs/architecture/install-and-state.md) |
+| Architecture | [`overview.md`](docs/architecture/overview.md) · [`optimizulina.md`](docs/architecture/optimizulina.md) · [`firmware-hotkey-ppd.md`](docs/architecture/firmware-hotkey-ppd.md) · [`radv-cu-fix.md`](docs/architecture/radv-cu-fix.md) · [`install-and-state.md`](docs/architecture/install-and-state.md) |
 | Maintenance | [`repo-map.md`](docs/maintenance/repo-map.md) · [`testing.md`](docs/maintenance/testing.md) · [`changing-the-project.md`](docs/maintenance/changing-the-project.md) · [`documentation.md`](docs/maintenance/documentation.md) · [`openspec.md`](docs/maintenance/openspec.md) · [`build-and-cleanup.md`](docs/maintenance/build-and-cleanup.md) · [`rollout-and-rollback.md`](docs/maintenance/rollout-and-rollback.md) |
 | Operations | [`laptop-state.md`](docs/operations/laptop-state.md) · [`dmem-game-vram-priority.md`](docs/operations/dmem-game-vram-priority.md) |
 | Contributing / agents | [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`AGENTS.md`](AGENTS.md) |

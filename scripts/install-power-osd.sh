@@ -26,8 +26,8 @@ if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
         --method org.tm2119.PowerProfile.ShowProfile balanced Installer; then
         echo "OSD installed; log out and back in if GNOME Shell has not loaded it yet"
     elif ! gdbus introspect --session --dest org.gnome.Shell \
-        --object-path /org/tm2119/PowerProfile 2>/dev/null | grep -q ShowWarning; then
-        echo "OSD files installed and extension enabled; log out and back in so GNOME Shell loads the updated ShowWarning/prefs code"
+        --object-path /org/tm2119/PowerProfile 2>/dev/null | grep -q GetFocusedWindowState; then
+        echo "OSD files installed and extension enabled; log out and back in so GNOME Shell loads the updated ShowWarning/GetFocusedWindowState/prefs code"
     fi
 else
     echo "OSD installed; it will activate at the next GNOME login"

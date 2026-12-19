@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import logging
 import re
+import threading
 import time
 
 from . import PROFILE_TO_STNM, PROFILES, STNM_TO_PROFILE
-from .activity import PerfAppDetector, SteamActivityTracker, SteamScanner
+import optimizulina
+from .activity import (
+    PerfAppDetector,
+    SteamActivityTracker,
+    UnifiedGameScanner,
+)
 from .adapters import (
     APPLICATION_ID,
     PowerState,
@@ -109,6 +116,13 @@ class _NoopSideEffects:
                 "current_enabled": None,
                 "prior_enabled": None,
             },
+            "scaling": {
+                "enabled": False,
+                "active": False,
+                "state": "inactive",
+                "pending": False,
+                "error": None,
+            },
         }
 
 
@@ -132,6 +146,11 @@ class PowerDaemonCore:
         side_effects=None,
         clock=time.monotonic,
         schedule_reconcile=None,
+        fullscreen_sensor=None,
+        sensor_poll_interval=0.75,
+        sensor_timeout=0.8,
+        proc_root="/proc",
+        scope_resolver=None,
     ):
         self.ppd = ppd
         self.upower = upower
@@ -149,7 +168,7 @@ class PowerDaemonCore:
             self.log.error("Invalid policy config (%s); using defaults", error)
             self.config = PolicyConfig()
         self.engine = PolicyEngine(self.config)
-        self.steam_scanner = steam_scanner or SteamScanner()
+        self.steam_scanner = steam_scanner or UnifiedGameScanner()
         self.steam_tracker = steam_tracker or SteamActivityTracker(
             self.steam_scanner,
             grace_seconds=self.config.activity_grace_seconds,
@@ -177,6 +196,18 @@ class PowerDaemonCore:
         self._last_error: str | None = None
         self._reconcile_had_error = False
         self._ppd_retry_scheduled = False
+        self.fullscreen_sensor = fullscreen_sensor
+        self.sensor_poll_interval = float(sensor_poll_interval)
+        self.sensor_timeout = float(sensor_timeout)
+        self.proc_root = proc_root
+        self.scope_resolver = scope_resolver
+        self._optimizulina_fullscreen = False
+        self._sensor_last_state = None
+        self._sensor_available = False
+        self._sensor_future = None
+        self._sensor_async = False
+        self._last_sensor_poll = None
+        self._last_sensor_error_log = None
         self._sync_config_components()
 
     # ------------------------------------------------------------------
@@ -199,6 +230,12 @@ class PowerDaemonCore:
         self.engine.replace_config(new_config)
         self._sync_config_components()
         self.reconcile(reason="config-change")
+        if (
+            self.config.automatic_policy
+            and self.engine.game_active
+            and self.fullscreen_sensor is not None
+        ):
+            self.poll_fullscreen(force=True, synchronous=True)
         return self.config
 
     def get_policy_dict(self) -> dict:
@@ -268,7 +305,15 @@ class PowerDaemonCore:
         self._sync_config_components()
         self._started = True
         self._stopped = False
-        return self.reconcile(reason="startup", _ppd_error=ppd_error)
+        snapshot = self.reconcile(reason="startup", _ppd_error=ppd_error)
+        if (
+            self.config.automatic_policy
+            and self.engine.game_active
+            and self.fullscreen_sensor is not None
+        ):
+            self.poll_fullscreen(force=True, synchronous=True)
+            snapshot = self.last_status or snapshot
+        return snapshot
 
     def stop(self) -> None:
         if self._stopped:
@@ -286,6 +331,10 @@ class PowerDaemonCore:
             except Exception as error:  # noqa: BLE001
                 self.log.warning("Could not release PPD hold on stop: %s", error)
         self.engine.set_own_hold_active(False)
+        self._optimizulina_fullscreen = False
+        self._sensor_last_state = None
+        self._sensor_available = False
+        self._sensor_future = None
         try:
             self.side_effects.restore_all()
         except Exception as error:  # noqa: BLE001
@@ -514,6 +563,7 @@ class PowerDaemonCore:
             return False
         steam_app_ids = tuple(getattr(self.steam_tracker, "app_ids", ()))
         steam_uids = tuple(getattr(self.steam_tracker, "uids", ()))
+        steam_scopes = tuple(getattr(self.steam_tracker, "scopes", ()))
         perf_active = False
         perf_ids = ()
         if self.config.performance_apps:
@@ -526,6 +576,7 @@ class PowerDaemonCore:
         changed = (
             bool(steam_active) != self.engine.game_active
             or steam_app_ids != self.engine.game_app_ids
+            or steam_scopes != self.engine.game_scopes
             or bool(perf_active) != self.engine.perf_apps_active
             or perf_ids != self.engine.perf_app_ids
         )
@@ -538,6 +589,7 @@ class PowerDaemonCore:
                     steam_uids,
                     bool(perf_active),
                     perf_ids,
+                    steam_scopes,
                 ),
             )
             return True
@@ -801,13 +853,25 @@ class PowerDaemonCore:
             self.engine.set_battery_percentage(power_state.percentage)
 
         if activity_override is not None and automatic:
-            (
-                steam_active,
-                steam_app_ids,
-                steam_uids,
-                perf_active,
-                perf_ids,
-            ) = activity_override
+            values = tuple(activity_override)
+            if len(values) >= 6:
+                (
+                    steam_active,
+                    steam_app_ids,
+                    steam_uids,
+                    perf_active,
+                    perf_ids,
+                    steam_scopes,
+                ) = values[:6]
+            else:
+                (
+                    steam_active,
+                    steam_app_ids,
+                    steam_uids,
+                    perf_active,
+                    perf_ids,
+                ) = values
+                steam_scopes = getattr(self.steam_tracker, "scopes", ())
         elif automatic:
             try:
                 steam_active = self.steam_tracker.update(now=self.clock())
@@ -816,6 +880,7 @@ class PowerDaemonCore:
                 steam_active = bool(self.engine.game_active)
             steam_uids = getattr(self.steam_tracker, "uids", ())
             steam_app_ids = getattr(self.steam_tracker, "app_ids", ())
+            steam_scopes = tuple(getattr(self.steam_tracker, "scopes", ()))
             if self.config.performance_apps:
                 try:
                     perf_result = self.perf_detector.scan()
@@ -834,11 +899,19 @@ class PowerDaemonCore:
             steam_active = False
             steam_uids = ()
             steam_app_ids = ()
+            steam_scopes = ()
             perf_active = False
             perf_ids = ()
         self.engine.set_activity(
-            steam_active, steam_app_ids, perf_active, perf_ids
+            steam_active, steam_app_ids, perf_active, perf_ids, steam_scopes
         )
+        if not automatic or not self.engine.game_active:
+            self._optimizulina_fullscreen = False
+            self._sensor_last_state = None
+            if not automatic:
+                self._sensor_available = False
+        else:
+            self._optimizulina_fullscreen = self._fullscreen_from_sensor()
 
         ppd_error = _ppd_error
         if self.ppd_available:
@@ -948,6 +1021,16 @@ class PowerDaemonCore:
 
         if self.side_effects is not None:
             try:
+                if hasattr(self.side_effects, "set_optimizulina_state"):
+                    self.side_effects.set_optimizulina_state(
+                        active=bool(automatic and self.engine.game_active),
+                        fullscreen=bool(
+                            automatic
+                            and self.engine.game_active
+                            and self._optimizulina_fullscreen
+                        ),
+                        sensor_available=bool(self._sensor_available),
+                    )
                 self.side_effects.reconcile(new_source == "battery", self.config)
             except Exception as error:  # noqa: BLE001
                 self.log.warning("Side-effect reconcile failed: %s", error)
@@ -996,6 +1079,7 @@ class PowerDaemonCore:
         activity["inhibition_enabled"] = bool(self.config.idle_inhibition_enabled)
         if hasattr(self.steam_tracker, "used_fallback"):
             activity["steam_scope_fallback"] = bool(self.steam_tracker.used_fallback)
+        side_effect_status = self._side_effect_status()
         snapshot = {
             "service_running": not self._stopped,
             "updated_at": time.time(),
@@ -1022,9 +1106,164 @@ class PowerDaemonCore:
                 "manual_behavior": "wins-until-ac",
             },
             "activity": activity,
+            "optimizulina": self._optimizulina_status(activity, side_effect_status),
             "holds": holds,
-            "side_effects": self._side_effect_status(),
+            "side_effects": side_effect_status,
             "ppd_error": ppd_error or None,
             "last_error": self._last_error,
         }
         return snapshot
+
+    def _fullscreen_from_sensor(self) -> bool:
+        state = self._sensor_last_state
+        if state is None:
+            return False
+        try:
+            if not bool(getattr(state, "fullscreen", False)):
+                return False
+            pid = int(getattr(state, "pid", 0) or 0)
+        except (TypeError, ValueError):
+            return False
+        if pid <= 0:
+            return False
+        scope = self._pid_scope(pid)
+        return bool(scope and scope in self.engine.game_scopes)
+
+    def _log_sensor_unavailable(self, message: str) -> None:
+        now = self.clock()
+        if (
+            self._last_sensor_error_log is None
+            or (now - self._last_sensor_error_log) >= 30.0
+        ):
+            self._last_sensor_error_log = now
+            self.log.warning("Fullscreen sensor unavailable: %s", message)
+
+    def _mark_sensor_unavailable(self, error) -> bool:
+        self._log_sensor_unavailable(str(error))
+        self._sensor_available = False
+        self._sensor_last_state = None
+        changed = bool(self._optimizulina_fullscreen)
+        self._optimizulina_fullscreen = False
+        if changed:
+            self.reconcile(reason="fullscreen-sensor-loss")
+        return changed
+
+    def _mark_sensor_result(self, state) -> bool:
+        self._sensor_available = state is not None
+        self._sensor_last_state = state
+        fullscreen = self._fullscreen_from_sensor()
+        changed = fullscreen != self._optimizulina_fullscreen
+        self._optimizulina_fullscreen = fullscreen
+        if changed:
+            self.reconcile(reason="fullscreen-sensor")
+        return changed
+
+    def poll_fullscreen(
+        self,
+        *,
+        force: bool = False,
+        synchronous: bool | None = None,
+    ) -> bool:
+        """Poll the fullscreen sensor while a game is active."""
+        now = self.clock()
+        active = bool(
+            not self._stopped
+            and self.config.automatic_policy
+            and self.engine.game_active
+        )
+        if not active or self.fullscreen_sensor is None:
+            self._sensor_future = None
+            if self._optimizulina_fullscreen:
+                self._optimizulina_fullscreen = False
+                self._sensor_last_state = None
+                self.reconcile(reason="fullscreen-inactive")
+                return True
+            self._sensor_last_state = None
+            self._sensor_available = False
+            return False
+        if self._sensor_future is not None:
+            if not self._sensor_future.done():
+                return False
+            future = self._sensor_future
+            self._sensor_future = None
+            try:
+                state = future.result()
+            except Exception as error:  # noqa: BLE001
+                return self._mark_sensor_unavailable(error)
+            if state is None:
+                return self._mark_sensor_unavailable("no sensor result")
+            return self._mark_sensor_result(state)
+        if not force and self._last_sensor_poll is not None:
+            if (now - self._last_sensor_poll) < self.sensor_poll_interval:
+                return False
+        if synchronous is None:
+            synchronous = not self._sensor_async
+        self._last_sensor_poll = now
+        if synchronous:
+            try:
+                state = self.fullscreen_sensor.read(timeout=self.sensor_timeout)
+            except Exception as error:  # noqa: BLE001
+                return self._mark_sensor_unavailable(error)
+            if state is None:
+                return self._mark_sensor_unavailable("no sensor result")
+            return self._mark_sensor_result(state)
+        future: concurrent.futures.Future = concurrent.futures.Future()
+
+        def worker():
+            try:
+                result = self.fullscreen_sensor.read(timeout=self.sensor_timeout)
+            except BaseException as error:  # noqa: BLE001
+                future.set_exception(error)
+            else:
+                future.set_result(result)
+
+        self._sensor_future = future
+        threading.Thread(
+            target=worker, daemon=True, name="tm2119-fullscreen-sensor"
+        ).start()
+        return False
+
+    def _pid_scope(self, pid: int) -> str | None:
+        if self.scope_resolver is not None:
+            try:
+                scope = self.scope_resolver(pid)
+                if scope:
+                    return scope
+            except Exception:  # noqa: BLE001
+                pass
+        for mapped_pid, scope in getattr(self.steam_tracker, "pid_scopes", ()) or ():
+            if mapped_pid == pid and scope:
+                return scope
+        tracker_pids = tuple(getattr(self.steam_tracker, "pids", ()) or ())
+        tracker_scopes = tuple(getattr(self.steam_tracker, "scopes", ()) or ())
+        if pid in tracker_pids and len(tracker_scopes) == 1:
+            return tracker_scopes[0]
+        return optimizulina.pid_to_scope(pid, self.proc_root)
+
+    def _optimizulina_status(self, activity: dict, side_status: dict) -> dict:
+        automatic = bool(self.config.automatic_policy)
+        active = bool(not self._stopped and automatic and self.engine.game_active)
+        fullscreen = bool(active and self._optimizulina_fullscreen)
+        scaling = side_status.get("scaling") if isinstance(side_status, dict) else None
+        scaling = scaling if isinstance(scaling, dict) else {}
+        scaling_block = {
+            "enabled": bool(scaling.get("enabled", False)),
+            "active": bool(scaling.get("active", False)),
+            "state": scaling.get("state", "inactive"),
+            "error": scaling.get("error"),
+        }
+        for key in ("pending", "connector", "prior_scale"):
+            if key in scaling:
+                scaling_block[key] = scaling[key]
+        return {
+            "active": active,
+            "fullscreen": fullscreen,
+            "game_scopes": list(activity.get("game_scopes", [])) if active else [],
+            "game_app_ids": list(self.engine.game_app_ids) if active else [],
+            "performance_apps_active": bool(
+                automatic
+                and self.engine.perf_apps_active
+                and self.config.performance_apps
+            ),
+            "scaling": scaling_block,
+        }

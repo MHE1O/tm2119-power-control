@@ -115,6 +115,24 @@ exit 0
 
 FAKE_GDCTL = r"""#!/usr/bin/env bash
 echo "gdctl $*" >> "$TM2119_TEST_LOG"
+cat <<'EOF'
+Monitors:
+└──Monitor eDP-1 (Built-in display)
+   ├──Current mode
+   │   └──2880x1800@90.001
+   └──Modes (2)
+       ├──2880x1800@90.001
+       └──2880x1800@60.001
+
+Logical monitors:
+└──Logical monitor #1
+   ├──Position: (0, 0)
+   ├──Scale: 1.0
+   ├──Transform: normal
+   ├──Primary: yes
+   └──Monitors: (1)
+       └──eDP-1 (Built-in display)
+EOF
 exit 0
 """
 
@@ -484,13 +502,12 @@ class MigrationUninstallTests(unittest.TestCase):
                 "connector": "eDP-1",
                 "prior_mode": "2880x1800@90.001",
                 "target_mode": "2880x1800@60.001",
-                "layout": {
-                    "scale": "1.6666666269302368",
-                    "transform": "normal",
-                    "x": 0,
-                    "y": 0,
-                    "primary": True,
-                },
+            },
+            "fullscreen_scaling": {
+                "active": True,
+                "connector": "eDP-1",
+                "prior_scale": "1.6666666269302368",
+                "applied_scale": "1",
             },
             "brightness": {
                 "devices": {
@@ -527,6 +544,15 @@ class MigrationUninstallTests(unittest.TestCase):
         self.assertEqual(self.fixture.gpu_dpm.read_text().strip(), "auto")
         self.assertIn("gdctl set", self.fixture.logged)
         self.assertIn("2880x1800@90.001", self.fixture.logged)
+        # Fullscreen scaling restore composes its prior scale into the current
+        # layout while preserving the restored refresh mode.
+        self.assertIn("1.6666666269302368", self.fixture.logged)
+        scaling_sets = [
+            line for line in self.fixture.logged.splitlines()
+            if line.startswith("gdctl set") and "1.6666666269302368" in line
+        ]
+        self.assertTrue(scaling_sets)
+        self.assertIn("2880x1800@90.001", scaling_sets[0])
         self.assertIn("systemctl unmask falcond.service", self.fixture.logged)
         self.assertIn("systemctl enable falcond.service", self.fixture.logged)
         self.assertIn("systemctl start falcond.service", self.fixture.logged)

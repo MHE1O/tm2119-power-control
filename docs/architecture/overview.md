@@ -4,8 +4,11 @@ TM2119 Power Control is a native Linux power-policy stack for the Xiaomi Book Pr
 14 2022 (TM2119 / XMCC2119) with a Rembrandt APU. It connects Xiaomi's firmware
 profile table to GNOME: Fn+K, GNOME Quick Settings, hardware power limits, CPU
 energy-performance preference, Steam/performance-app activity overrides,
-low-battery rules, managed battery side effects, and a native GNOME Shell OSD stay
-synchronized in both directions.
+Optimizulina game detection (Steam/Flatpak, launchers, Wine/Proton),
+performance-app overrides, low-battery rules, managed battery side effects, opt-in
+fullscreen fractional-scaling control, and a native GNOME Shell OSD stay synchronized
+in both directions. The gaming-purpose layer is classified in
+[`optimizulina.md`](optimizulina.md).
 
 > **Model-specific software:** the ACPI methods and profile values apply only to
 > TM2119 / XMCC2119.
@@ -15,11 +18,12 @@ synchronized in both directions.
 | Component | Location | Role |
 | --- | --- | --- |
 | Power-policy daemon and CLI | `power/tm2119_power/`, `scripts/tm2119-power-profile` | Event-driven policy engine, PPD/UPower/ACPI integration, side effects, D-Bus API, CLI |
-| OSD extension and settings UI | `gnome-extension/xiaomi-power-osd@mhe10/` | Native GNOME Shell OSD (`ShowProfile`, `ShowWarning`) and `prefs.js` settings UI |
+| Optimizulina detector | `power/optimizulina.py` | Canonical shared game set, Steam marker/fallback rules, launcher/Wine/Proton detection, PID/UID helpers, shared detection settings |
+| OSD extension and settings UI | `gnome-extension/xiaomi-power-osd@mhe10/` | Native GNOME Shell OSD (`ShowProfile`, `ShowWarning`), focused-window sensor (`GetFocusedWindowState`), and `prefs.js` settings UI |
 | Installer/uninstaller | `install.sh`, `uninstall.sh`, `scripts/` | Dependency setup, PPD build, fixed RADV provisioning, ACPI/DKMS provisioning, conflict migration, service wiring |
 | ACPI sources | `acpi/`, `acpi-call/`, `modules-load/` | Runtime SSDT source and bundled `acpi_call` kernel module source |
 | PPD patch | `patches/power-profiles-daemon-tm2119.patch` | TM2119 restrictions and `SetActionEnabled` support for the pinned PPD build |
-| `dmem-priority` component | `dmem-priority/` | Optional, separately installed root service for game VRAM priority (not managed by root `install.sh`) |
+| `dmem-priority` component | `dmem-priority/` + installed copy of `power/optimizulina.py` | Optional, separately installed root service for game VRAM priority (not managed by root `install.sh`) |
 | Dev-only tools | `tools/` | Measurement helper, not installed |
 | Documentation | `README.md`, `docs/`, `CONTRIBUTING.md`, `AGENTS.md` | User, architecture, maintenance, and operations docs |
 | OpenSpec | `openspec/` | Durable behavior specs (`openspec/specs/`) and change history (`openspec/changes/`) |
@@ -60,11 +64,20 @@ PPD synchronization mechanics.
 - `adapters.py`: fakeable PPD and UPower D-Bus clients (property writes via
   `org.freedesktop.DBus.Properties.Set`, holds, `SetActionEnabled`, signal parsing,
   power-state derivation).
-- `activity.py`: Steam scope/marker scanning, grace tracker, performance-app
-  detection.
+- `optimizulina.py` (repository root `power/`, installed next to the package):
+  canonical shared Optimizulina game detection, helper/ignore lists, PID-to-scope/UID
+  helpers, and shared `/etc/dmem-priority.conf` detection-settings reload.
+- `activity.py`: unified game scanner combining Steam marker/fallback extraction and
+  the shared detector under one grace tracker, plus performance-app detection.
 - `inhibit.py`: logind idle and GNOME SessionManager idle/screensaver inhibition.
-- `side_effects.py`: refresh, brightness, USB, xray timer, and PPD action controllers
-  with saved-state restoration.
+- `side_effects.py`: refresh, brightness, USB, xray timer, PPD action, and
+  fullscreen-scaling coordination with saved-state restoration.
+- `display_layout.py`: shared `gdctl show` layout parser and complete non-persistent
+  `gdctl set` writer preserving every logical monitor/connector.
+- `display_scaling.py`: `FullscreenScalingController` (single-built-in-monitor
+  gating, scale 1 apply, exact restore, latches, manual override, pending retry).
+- `fullscreen_sensor.py`: extension `GetFocusedWindowState` primary sensor, X11/EWMH
+  fallback with desktop-user environment discovery, short timeouts, and fallback.
 - `daemon.py` / `daemon_runtime.py`: event-driven orchestration, coalesced idle
   reconciliation, ACPI netlink and 50 ms hotkey waits, SIGTERM/SIGINT cleanup, GLib
   main loop.
@@ -116,12 +129,17 @@ PPD synchronization mechanics.
    duplicate self-originated notifications and computes the next policy state in
    `PolicyEngine`.
 3. The daemon writes GNOME/PPD (`ActiveProfile` or holds), applies the EC/HAC1
-   hardware path, updates managed side effects, writes the status snapshot, and
-   emits an OSD message through the extension when the visible state changes.
-4. On `SIGTERM`/`SIGINT`, it releases own PPD holds and inhibitions and restores
-   managed side effects before exit. If D-Bus/GLib or a listener is unavailable, it
-   logs the failure and falls back to a low-frequency poll so the service still
-   starts and applies policy.
+   hardware path, updates managed side effects (including fullscreen scaling when
+   conditions hold), writes the status snapshot, and emits an OSD message through the
+   extension when the visible state changes.
+4. While an Optimizulina game is active and automatic policy is on, an isolated
+   bounded poll (0.5–1 s target, ≤ 1 s timeout, no overlap) reads the fullscreen
+   sensor; unchanged sensor state does not spawn display writes, and sensor loss
+   restores any applied scale. Idle paths spawn no polling helper.
+5. On `SIGTERM`/`SIGINT`, it releases own PPD holds and inhibitions and restores
+   managed side effects (including fullscreen scaling) before exit. If D-Bus/GLib or a
+   listener is unavailable, it logs the failure and falls back to a low-frequency poll
+   so the service still starts and applies policy.
 
 Detailed signal, hotkey, and PPD mechanics are in
 [`firmware-hotkey-ppd.md`](firmware-hotkey-ppd.md). The RADV flow is in
@@ -132,7 +150,9 @@ Detailed signal, hotkey, and PPD mechanics are in
 
 The `xiaomi-power-osd@mhe10` extension exports
 `org.tm2119.PowerProfile.ShowProfile(profile, source)` and
-`ShowWarning(title, body)` on the GNOME Shell session bus. It uses
+`ShowWarning(title, body)` on the GNOME Shell session bus, plus
+`GetFocusedWindowState` returning `(fullscreen, pid, wm_class)` from the focused
+Shell window for the daemon's fullscreen sensor. It uses
 `osdWindowManager.showOne()` on newer Shell releases and
 `osdWindowManager.show()` on GNOME 45–48. `prefs.js` talks only to the daemon's
 system D-Bus API; it never writes root-owned files directly.
@@ -142,6 +162,7 @@ system D-Bus API; it never writes root-owned files directly.
 | Capability spec | Covers | Primary implementation/files |
 | --- | --- | --- |
 | `openspec/specs/activity-power-policy/spec.md` | Power-source selection, manual precedence/persistence, game and performance-app activity, low-battery rules, PPD holds, inhibition, managed side effects, settings UI, status, event sync | `policy.py`, `daemon.py`, `daemon_runtime.py`, `activity.py`, `inhibit.py`, `side_effects.py`, `adapters.py`, `dbus_api.py`, `config.py`, extension |
+| `optimizulina` capability (active change `optimizulina-fullscreen-scaling`; main spec lands on archive) | Unified game set/state, fullscreen sensor, scaling control, shared dmem detection | `optimizulina.py`, `activity.py`, `fullscreen_sensor.py`, `display_layout.py`, `display_scaling.py`, `daemon.py`, `dmem-priority/`, extension |
 | `openspec/specs/power-policy-installation/spec.md` | Install/migration/uninstall, conflict restoration, extension bridge, ACPI/DKMS provisioning, fixed-RADV provisioning and retirement | `install.sh`, `uninstall.sh`, `scripts/common.sh`, `scripts/provision-fixed-radv.sh`, `migration.py`, `systemd/` |
 | `openspec/specs/power-profile-sync/spec.md` | Fn+K/EC STNM synchronization and OSD behavior | `system.py`, `cli.py`, `acpi_events.py`, `daemon.py` |
 | `openspec/specs/radv-cu-fix/spec.md` | `tm2119-cu-fix` check/fix/restore, per-path hash verification, legacy retirement | `scripts/tm2119-cu-fix.sh`, `scripts/provision-fixed-radv.sh` |

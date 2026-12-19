@@ -27,8 +27,10 @@ and the helper scripts. For preflight and rollback steps, see
    `/usr/local/libexec`, `/usr/local/bin`, `/usr/src`, PPD drop-in directory,
    `/var/lib/tm2119-power`, `/etc/tm2119-power`, `/run/tm2119-power`, D-Bus/polkit
    directories).
-6. Replaces the Python package under `/usr/local/lib/tm2119-power/tm2119_power/`, and
-   installs the AML, CLI, `tm2119-acpi-provision`, and `tm2119-cu-fix`.
+6. Replaces the Python package under `/usr/local/lib/tm2119-power/tm2119_power/`,
+   installs the canonical Optimizulina detector copy at
+   `/usr/local/lib/tm2119-power/optimizulina.py`, and installs the AML, CLI,
+   `tm2119-acpi-provision`, and `tm2119-cu-fix`.
 7. Runs `/usr/local/bin/tm2119-cu-fix fix` (with `VK_ICD_FILENAMES`/`VK_DRIVER_FILES`
    unset) to verify every installed RADV path and retire legacy artifacts.
 8. Installs the modules-load file, service unit, PPD drop-in, D-Bus policy, polkit
@@ -44,7 +46,8 @@ and the helper scripts. For preflight and rollback steps, see
 10. Loads `acpi_call` (or warns with MOK enrollment instructions under Secure Boot),
     loads `acpi_configfs`, reloads systemd, restarts the patched PPD and the system
     bus, and runs `python3 -m tm2119_power.migration install`.
-11. Installs/updates the OSD extension as the desktop user, re-enables and restarts
+11. Installs/updates the OSD extension as the desktop user (including
+    `GetFocusedWindowState` and `ShowWarning`), re-enables and restarts
     `tm2119-power-profile.service`, waits for `org.tm2119.PowerPolicy` ownership, and
     reports service state and the current PPD profile.
 
@@ -59,7 +62,8 @@ installed, sets the desktop user's `power-saver-profile-on-low-battery` to `fals
 and configures PPD `amdgpu_dpm` according to recorded state and policy/toggle.
 
 On uninstall it restores saved side effects from
-`/var/lib/tm2119-power/runtime-state.json` (even when the service is already stopped),
+`/var/lib/tm2119-power/runtime-state.json` — including saved fullscreen fractional-scaling
+state — (even when the service is already stopped),
 unmasks/re-enables/starts `falcond.service` as recorded, re-enables the old extension
 when it was enabled, restores the GSD low-battery setting, restores PPD `amdgpu_dpm`
 (including resetting a forced-low GPU DPM level when disabling), and then removes
@@ -80,7 +84,7 @@ for restoration if a later step fails. It then:
 2. Stops `tm2119-power-profile.service` so its SIGTERM handler releases holds and
    inhibitions and restores side effects.
 3. Runs `migration.py uninstall` (restores conflicts and side effects, removes policy
-   and runtime/conflict state if restoration succeeded).
+   and runtime/conflict state if restoration succeeded; includes fullscreen scaling).
 4. Removes the utility's own DKMS registration `tm2119_acpi_call/1.2.2` if present;
    removes recorded legacy `acpi_call.ko` paths (leaving another managed provider's
    files intact) and runs `depmod` for their kernels. DKMS/legacy cleanup failures set
@@ -109,6 +113,7 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | Repository source | Installed location | Notes |
 | --- | --- | --- |
 | `power/tm2119_power/*.py` | `/usr/local/lib/tm2119-power/tm2119_power/*.py` | Directory replaced on install; removed on successful uninstall |
+| `power/optimizulina.py` | `/usr/local/lib/tm2119-power/optimizulina.py` | Canonical shared Optimizulina detector; standard library only; removed with `/usr/local/lib/tm2119-power` on successful uninstall |
 | `scripts/tm2119-power-profile` | `/usr/local/bin/tm2119-power-profile` | CLI wrapper |
 | `scripts/tm2119-acpi-provision.sh` | `/usr/local/bin/tm2119-acpi-provision` | Service-start ACPI helper |
 | `scripts/tm2119-cu-fix.sh` | `/usr/local/bin/tm2119-cu-fix` | RADV helper |
@@ -124,7 +129,7 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | `gnome-extension/xiaomi-power-osd@mhe10/*` | `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | Desktop user; installed by `scripts/install-power-osd.sh` |
 | (runtime) | `/etc/tm2119-power/policy.conf`, `/etc/tm2119-power/desktop-user` | Created by install/migration |
 | (runtime) | `/var/lib/tm2119-power/` state files and manifest | See state table below |
-| `dmem-priority/*` | `/usr/local/sbin/dmem-priority`, `/etc/systemd/system/dmem-priority.service`, `/etc/dmem-priority.conf` | Only via `dmem-priority/install.sh`; root installers never manage it |
+| `dmem-priority/*` + `power/optimizulina.py` | `/usr/local/sbin/dmem-priority`, `/usr/local/lib/dmem-priority/optimizulina.py`, `/etc/systemd/system/dmem-priority.service`, `/etc/dmem-priority.conf` | Only via `dmem-priority/install.sh`; self-contained detector copy; root installers never manage it |
 
 `tools/measure-power.sh` is developer tooling and is not installed.
 
@@ -137,7 +142,7 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | `/run/tm2119-power/state.json` | daemon | Live policy snapshot for `status`; temporary selections/low-battery state; removed with `/run/tm2119-power` on uninstall |
 | `/run/tm2119-power/acpi-call/<kernel>/` | `tm2119-acpi-provision` | Ephemeral direct-build output; removed on uninstall/reboot |
 | `/var/lib/tm2119-power/conflict-state.json` | migration | Recorded once; restored and removed after successful uninstall |
-| `/var/lib/tm2119-power/runtime-state.json` | daemon / side effects | Saved side-effect originals and state; restored and removed after successful uninstall |
+| `/var/lib/tm2119-power/runtime-state.json` | daemon / side effects | Saved side-effect originals and state (including `fullscreen_scaling` prior scale); restored and removed after successful uninstall |
 | `/var/lib/tm2119-power/acpi-call-modules` (legacy `acpi-call-module`) | `install.sh` / `uninstall.sh` | Recorded legacy module paths when found; removed with state dir on successful uninstall |
 | `/var/lib/tm2119-power/fixed-radv.manifest` | `provision-fixed-radv.sh` / `tm2119-cu-fix` | Per-path verified fixed SHA-256 hashes; overwritten by provisioning; removed with state dir on successful uninstall |
 | `/var/lib/tm2119-power/backup/` (incl. legacy `tm2119-cu-fix.manifest`) | `tm2119-cu-fix` | Legacy pre-fix stock backups/patched hashes; retired after every path is verified fixed or on uninstall |
@@ -151,8 +156,9 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | `/etc/systemd/system/xray-failover.timer.d/50-tm2119-battery.conf` | xray side effect | Battery drop-in; removed when not needed and on uninstall; base timer untouched |
 | `/sys/kernel/config/acpi/table/tm2119/aml` | system/service | Runtime configfs table; uninstall removes `aml` then the table directory when safe |
 | `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `install-power-osd.sh` / `uninstall.sh` | OSD extension files; replaced on install, removed on uninstall |
-| `/usr/local/sbin/dmem-priority`, `/etc/systemd/system/dmem-priority.service`, `/etc/dmem-priority.conf` | `dmem-priority/{install,uninstall}.sh` | Separate component; root power-control installers never touch these |
+| `/usr/local/sbin/dmem-priority`, `/usr/local/lib/dmem-priority/optimizulina.py`, `/etc/systemd/system/dmem-priority.service`, `/etc/dmem-priority.conf` | `dmem-priority/{install,uninstall}.sh` | Separate component; root power-control installers never touch these; detector copy removed with the component |
 
-The `dmem` component keeps no runtime state files beyond those three installed
-artifacts; `dmem.min`/`dmem.low` values live on game scopes in `/sys/fs/cgroup` and
-are released when scopes exit or on reboot.
+The `dmem` component keeps no runtime state files beyond those installed artifacts;
+`dmem.min`/`dmem.low` values live on game scopes in `/sys/fs/cgroup` and are cleared
+when a scope leaves the Optimizulina game set (and at startup for stale region
+protection) or on reboot.

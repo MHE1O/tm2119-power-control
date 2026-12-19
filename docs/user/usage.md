@@ -91,7 +91,7 @@ the profile to `power-saver`.
 - **Manual choice wins for the rest of the discharge:** an explicit manual selection
   at or below the threshold is honored until AC has been connected and the laptop is
   later unplugged at or below the threshold.
-- **Game behavior is fixed (not configurable):** while a Steam game is active on
+- **Game behavior is fixed (not configurable):** while an Optimizulina game is active on
   battery at or below the threshold, the running profile is left unchanged and the
   daemon shows one OSD warning through the extension's `ShowWarning(title, body)`
   method. After the game exits, `power-saver` applies if still at or below the
@@ -105,27 +105,35 @@ the profile to `power-saver`.
 
 Turning `automatic_policy` off leaves the current effective profile unchanged,
 releases the service's automatic holds and inhibitions, stops automatic profile
-selection, and restores managed side effects (refresh, brightness, USB, xray drop-in,
-and recorded prior PPD `amdgpu_dpm` state). Fn+K, Quick Settings, CLI `SelectProfile`,
-and the OSD continue to work. Re-enabling evaluates and applies policy immediately
-and re-enables configured side effects and `amdgpu_dpm`.
+selection and fullscreen-sensor polling, makes Optimizulina inactive, and restores
+managed side effects (refresh, fullscreen scaling, brightness, USB, xray drop-in, and
+recorded prior PPD `amdgpu_dpm` state). Fn+K, Quick Settings, CLI `SelectProfile`, and
+the OSD continue to work. Re-enabling evaluates and applies policy immediately and
+re-enables configured side effects and `amdgpu_dpm`.
 
 ## Activity detection and idle inhibition
 
-- **Steam games:** discovers native and Flatpak Steam scopes under
-  `/sys/fs/cgroup/user.slice/user-*/user@*/app.slice/` with case-insensitive
-  patterns `app-gnome-steam-*.scope` and
-  `app-flatpak-com.valvesoftware.Steam-*.scope`. When no Steam-named scope is
-  present, it falls back to scanning user app-slice scopes/PIDs for
-  `SteamAppId`/`SteamGameId` numeric markers (>0) or command-line
-  `SteamLaunch AppId=`. Steam client/webhelper and Proton system-helper processes
-  (`steam`, `steamwebhelper`, `reaper`, `pressure-vessel`, `proton`, etc.) are
-  excluded. Active app IDs are tracked for status.
+- **Optimizulina game set:** one unified set is shared by the AC hold, low-battery
+  game rule, idle inhibition, fullscreen sensor/scaling, and `dmem-priority`
+  protection. It includes native/Flatpak Steam game scopes and markers
+  (`SteamAppId`/`SteamGameId` > 0 or `SteamLaunch AppId=`), Steam per-game scopes,
+  Lutris, Heroic, Bottles, Gamescope scopes, and app-slice scopes containing a
+  Wine/Proton game process. A Flatpak/native Steam client scope is a game only while
+  it contains a marked game process. Steam client/`steamwebhelper`, ProtonFixes and
+  Proton helpers, `wineserver`, launcher helpers, DSH, and other non-game scopes are
+  excluded. Steam app IDs, game scopes, PIDs, and desktop-user UIDs from every game
+  scope are tracked for status, holds, inhibition, and scaling.
+- **Shared detection settings and reload:** both the power daemon and
+  `dmem-priority` read `EXTRA_GAME_GLOBS` and `DETECT_WINE_PROTON` from
+  `/etc/dmem-priority.conf` and reload on file changes (`PROTECT_MIB` is dmem-only).
+  `DETECT_WINE_PROTON=0` disables Wine/Proton process detection for all reactions;
+  launcher globs and Steam markers still apply. See
+  [`../architecture/optimizulina.md`](../architecture/optimizulina.md#unified-optimizulina-game-set).
 - **AC vs battery:** while a game is active on AC, the daemon holds `performance`
   through PPD. On battery it does not force a profile change and preserves the current
   base/manual profile. Plugging/unplugging during a game adds/removes the AC hold
-  accordingly. A 3 s configurable grace period keeps the hold across process
-  handoffs and releases it after exit.
+  accordingly. One 3 s configurable grace tracker covers process handoffs and
+  cross-source handoffs and releases the hold after exit.
 - **Performance apps:** configured `performance_apps` are matched by exact desktop
   app ID against systemd user app-slice scope names (Flatpak scopes
   `app-flatpak-<id>-*.scope`, GNOME scopes `app-gnome-<desktop-id>-*.scope`, and
@@ -134,15 +142,52 @@ and re-enables configured side effects and `amdgpu_dpm`.
   files are skipped without failing. A non-empty scope `cgroup.procs` counts as
   running. An empty list disables scanning and matching. On AC this holds
   `performance`; on battery it leaves the base/manual profile unchanged.
-- **Idle/screensaver inhibition:** while a Steam game is active, the daemon calls
+- **Idle/screensaver inhibition:** while an Optimizulina game is active, the daemon calls
   logind `Inhibit("idle")` and GNOME SessionManager idle/screensaver actions for the
-  active Steam desktop user. Inhibition is released on game end, automatic-policy
+  active desktop user(s) from the detected game scopes. Inhibition is released on game end, automatic-policy
   disable, and service stop. If neither interface is available, a warning is logged
   and profile switching continues.
-- **Limitations:** only Steam is auto-detected for games (use `performance-apps` for
-  Lutris/Heroic/Bottles and other apps). Activity detection runs only while
-  automatic policy is enabled, and performance-app scanning is skipped when its list
-  is empty.
+- **Limitations:** native games launched outside Steam/launchers and without a
+  Wine/Proton process need an `EXTRA_GAME_GLOBS` entry. Activity detection runs only
+  while automatic policy is enabled, and performance-app scanning is skipped when its
+  list is empty. Configured `performance_apps` remain a separate AC-only override and
+  are not treated as Optimizulina games.
+
+## Fullscreen sensor and fractional scaling
+
+The daemon tracks whether a focused fullscreen Optimizulina game is running:
+
+- **Sensor sources:** the OSD extension's `GetFocusedWindowState` method is the
+  primary source (focused window fullscreen flag, PID, WM class). The daemon maps the
+  PID through `/proc/<pid>/cgroup` to its app-slice scope and requires that scope to
+  be in the game set. When the extension/method is unavailable it falls back to
+  X11/EWMH inspection (`wmctrl`/`xprop`) under the desktop user's `DISPLAY` and
+  `~/.mutter-Xwaylandauth.*`; root's display environment is never used. If neither
+  source answers, a diagnostic is logged and scaling is not enabled.
+- **Polling:** the sensor is polled at a bounded 0.5–1 s interval, only while an
+  Optimizulina game is active and automatic policy is on (regardless of the scaling
+  switch), with a short ≤ 1 s timeout and no overlapping calls. It does not run while
+  idle, stops when the game ends or automatic policy is disabled, and a hung sensor
+  does not block profile switching.
+- **Automatic state:** `optimizulina.fullscreen` reports a focused fullscreen game on
+  any monitor; windowed/unfocused games report `active` without `fullscreen`.
+- **`game_disable_fractional_scaling` (default off, AC and battery):** when enabled
+  and a focused fullscreen Optimizulina game runs with the display configured as the
+  single built-in logical monitor at a fractional scale, the daemon sets that
+  logical monitor to scale `1` non-persistently while preserving mode, transform,
+  position, primary status, and all other monitors. It restores the exact prior scale
+  when fullscreen/focus/sensor is lost, the game exits after grace, the switch or
+  automatic policy is disabled, or the service stops/uninstalls; startup reconciles
+  stale saved scaling. Multi-monitor layouts and integer scales are left unchanged.
+- **Manual changes and failures:** if you change the scale manually during a game the
+  daemon does not revert it; it clears saved scaling state and leaves that fullscreen
+  session alone. A failed `gdctl` command records a pending error and retries without
+  blocking profile switching. 60 Hz refresh and scaling coordinate through a shared
+  layout writer so both effects are restored together.
+- **Native-scaling trial:** the experimental `xwayland-native-scaling` procedure and
+  rollback are in [`troubleshooting.md`](troubleshooting.md#fullscreen-scaling-and-native-scaling-trial);
+  the toggle remains the supported fallback. Architecture and classification are in
+  [`../architecture/optimizulina.md`](../architecture/optimizulina.md).
 
 ## Managed side-effect power settings
 
@@ -160,6 +205,11 @@ switching. Originals are saved in `/var/lib/tm2119-power/runtime-state.json`.
   primary status; on AC/disable/stop/uninstall it restores the recorded prior mode.
   Desktop-not-ready failures are logged and retried; missing `gdctl` or no 60 Hz
   equivalent is skipped without forcing another resolution.
+- **Fullscreen fractional scaling (default off):** opt-in
+  `game_disable_fractional_scaling`; see
+  [Fullscreen sensor and fractional scaling](#fullscreen-sensor-and-fractional-scaling).
+  Saved state lives under `fullscreen_scaling` in
+  `/var/lib/tm2119-power/runtime-state.json`; `monitors.xml` is never written.
 - **Brightness cap (default off):** reads `/sys/class/backlight/*/max_brightness` and
   `brightness`, capping to `brightness_cap_percent` only when enabled and the current
   value exceeds the cap. It restores the prior brightness on AC/disable/stop/uninstall
@@ -229,6 +279,7 @@ Low-battery warning: not shown
 Low-battery manual choice: none
 Low-battery pending after game: no
 Game activity: inactive
+Optimizulina: inactive
 Performance apps: inactive
 Idle/screensaver inhibition: inactive (policy enabled)
 PPD holds: own=no, external=0
@@ -236,9 +287,13 @@ Refresh: active (2880x1800@60.001 from 2880x1800@90.001) (policy enabled)
 Brightness cap: inactive (80%, policy disabled)
 USB autosuspend: active (8-1.1) (policy enabled)
 Xray timer: active (30s) (policy enabled)
+Fullscreen scaling: inactive (policy disabled)
 amdgpu_dpm: enabled (toggle enabled, prior disabled)
 ```
 
-The snapshot also includes `policy_state` used across service restarts for temporary
-manual selections and low-battery exception state; persistent side-effect originals
-live in `/var/lib/tm2119-power/runtime-state.json`.
+The `Optimizulina` line reports `active`/`fullscreen`, game scopes, and available
+Steam app IDs; `Fullscreen scaling` reports `applied`, `pending`, `overridden`, or
+`inactive` plus the policy state. The snapshot also includes `policy_state` used
+across service restarts for temporary manual selections and low-battery exception
+state; persistent side-effect originals (including fullscreen scaling) live in
+`/var/lib/tm2119-power/runtime-state.json`.

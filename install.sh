@@ -46,6 +46,7 @@ install -d /usr/local/lib/tm2119-power /usr/local/share/tm2119 \
 rm -rf /usr/local/lib/tm2119-power/tm2119_power
 install -d /usr/local/lib/tm2119-power/tm2119_power
 install -m 0644 "$ROOT"/power/tm2119_power/*.py /usr/local/lib/tm2119-power/tm2119_power/
+install -m 0644 "$ROOT/power/optimizulina.py" /usr/local/lib/tm2119-power/optimizulina.py
 install -m 0644 "$ROOT/.build/tm2119-runtime.aml" /usr/local/share/tm2119/tm2119-runtime.aml
 install -m 0755 "$ROOT/scripts/tm2119-power-profile" /usr/local/bin/tm2119-power-profile
 install -m 0755 "$ROOT/scripts/tm2119-acpi-provision.sh" /usr/local/bin/tm2119-acpi-provision

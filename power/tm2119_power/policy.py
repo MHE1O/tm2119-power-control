@@ -56,6 +56,7 @@ class PolicyEngine:
         self.suppress_activity = False
         self.game_active = False
         self.game_app_ids: tuple[str, ...] = ()
+        self.game_scopes: tuple[str, ...] = ()
         self.perf_apps_active = False
         self.perf_app_ids: tuple[str, ...] = ()
         self.external_holds: tuple[dict, ...] = ()
@@ -95,9 +96,11 @@ class PolicyEngine:
         game_app_ids=(),
         perf_apps_active: bool = False,
         perf_app_ids=(),
+        game_scopes=(),
     ) -> None:
         self.game_active = bool(game_active)
         self.game_app_ids = tuple(str(item) for item in game_app_ids)
+        self.game_scopes = tuple(str(item) for item in game_scopes)
         self.perf_apps_active = bool(perf_apps_active)
         self.perf_app_ids = tuple(str(item) for item in perf_app_ids)
         if not self._activity_effective():
@@ -200,6 +203,7 @@ class PolicyEngine:
         return {
             "game_active": self.game_active,
             "game_app_ids": list(self.game_app_ids),
+            "game_scopes": list(self.game_scopes),
             "performance_apps_active": bool(self.perf_apps_active and self.config.performance_apps),
             "performance_app_ids": list(self.perf_app_ids),
             "configuration_game_behavior": "performance-hold-on-ac-unchanged-on-battery",

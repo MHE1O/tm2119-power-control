@@ -61,6 +61,19 @@ def format_policy_status(snapshot: dict | None) -> list[str]:
     if activity.get("steam_scope_fallback"):
         game_text += " (fallback scan)"
     lines.append(f"Game activity: {game_text}")
+    optimizulina = snapshot.get("optimizulina") or {}
+    opt_active = bool(optimizulina.get("active", activity.get("game_active")))
+    opt_fullscreen = bool(optimizulina.get("fullscreen", False))
+    opt_scopes = optimizulina.get("game_scopes") or activity.get("game_scopes") or []
+    opt_app_ids = optimizulina.get("game_app_ids") or activity.get("game_app_ids") or []
+    opt_text = "active" if opt_active else "inactive"
+    if opt_active:
+        opt_text += ", fullscreen" if opt_fullscreen else ", windowed"
+    if opt_scopes:
+        opt_text += " [scopes: " + ", ".join(str(item) for item in opt_scopes) + "]"
+    if opt_app_ids:
+        opt_text += " [app IDs: " + ", ".join(str(item) for item in opt_app_ids) + "]"
+    lines.append(f"Optimizulina: {opt_text}")
     perf_apps = activity.get("performance_app_ids") or []
     perf_text = "active" if activity.get("performance_apps_active") else "inactive"
     if perf_apps:
@@ -135,6 +148,23 @@ def format_policy_status(snapshot: dict | None) -> list[str]:
     lines.append(
         f"Xray timer: {xray_state} (policy "
         f"{_on_off(bool(xray.get('enabled', True)))})"
+    )
+
+    scaling = side.get("scaling") or {}
+    scaling_state = str(
+        scaling.get("state")
+        or ("applied" if scaling.get("active") else "inactive")
+    )
+    scaling_text = scaling_state
+    if scaling.get("active") and scaling.get("connector") and scaling.get("prior_scale"):
+        scaling_text += (
+            f" ({scaling.get('connector')} scale 1 from {scaling.get('prior_scale')})"
+        )
+    if scaling.get("pending") or scaling_state == "pending":
+        scaling_text += " [retry pending]"
+    lines.append(
+        f"Fullscreen scaling: {scaling_text} (policy "
+        f"{_on_off(bool(scaling.get('enabled', False)))})"
     )
 
     action = side.get("amdgpu_dpm") or {}

@@ -47,16 +47,22 @@ class DmemComponentSandboxTests(unittest.TestCase):
             return []
         return self.log.read_text().splitlines()
 
-    def test_install_copies_only_the_three_artifacts_with_fixed_modes(self):
+    def test_install_copies_only_the_component_artifacts_with_fixed_modes(self):
         result = self.run_component("install.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         daemon = self.root / "usr/local/sbin/dmem-priority"
+        self_contained = self.root / "usr/local/lib/dmem-priority/optimizulina.py"
         unit = self.root / "etc/systemd/system/dmem-priority.service"
         conf = self.root / "etc/dmem-priority.conf"
         self.assertEqual(daemon.read_bytes(), (COMPONENT / "dmem-priority").read_bytes())
+        self.assertEqual(
+            self_contained.read_bytes(),
+            (ROOT / "power/optimizulina.py").read_bytes(),
+        )
         self.assertEqual(unit.read_bytes(), (COMPONENT / "dmem-priority.service").read_bytes())
         self.assertEqual(conf.read_bytes(), (COMPONENT / "dmem-priority.conf").read_bytes())
         self.assertEqual(stat.S_IMODE(daemon.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(self_contained.stat().st_mode), 0o644)
         self.assertEqual(stat.S_IMODE(unit.stat().st_mode), 0o644)
         self.assertEqual(stat.S_IMODE(conf.stat().st_mode), 0o644)
         files = {
@@ -65,6 +71,7 @@ class DmemComponentSandboxTests(unittest.TestCase):
         }
         self.assertEqual(files, {
             "usr/local/sbin/dmem-priority",
+            "usr/local/lib/dmem-priority/optimizulina.py",
             "etc/systemd/system/dmem-priority.service",
             "etc/dmem-priority.conf",
         })
@@ -89,6 +96,10 @@ class DmemComponentSandboxTests(unittest.TestCase):
             (COMPONENT / "dmem-priority").read_bytes(),
         )
         self.assertEqual(
+            (self.root / "usr/local/lib/dmem-priority/optimizulina.py").read_bytes(),
+            (ROOT / "power/optimizulina.py").read_bytes(),
+        )
+        self.assertEqual(
             (self.root / "etc/systemd/system/dmem-priority.service").read_bytes(),
             (COMPONENT / "dmem-priority.service").read_bytes(),
         )
@@ -101,6 +112,8 @@ class DmemComponentSandboxTests(unittest.TestCase):
         result = self.run_component("uninstall.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / "usr/local/sbin/dmem-priority").exists())
+        self.assertFalse((self.root / "usr/local/lib/dmem-priority/optimizulina.py").exists())
+        self.assertFalse((self.root / "usr/local/lib/dmem-priority").exists())
         self.assertFalse((self.root / "etc/systemd/system/dmem-priority.service").exists())
         self.assertFalse((self.root / "etc/dmem-priority.conf").exists())
         self.assertEqual(
