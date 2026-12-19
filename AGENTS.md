@@ -1,46 +1,64 @@
-# Agent notes — TM2119 workspace
+# Agent notes — TM2119 Power Control
 
-Current folder: `/home/mhe10/tm2119-power-control` (the original project; these
-docs were moved here from the workspace archive on 2026-12-18).
+Short guidance for coding agents working in this repository. The project is
+model-specific to the **Xiaomi Book Pro 14 2022 (TM2119 / XMCC2119)**; do not
+generalize its hardware assumptions.
 
-## System setup installed 2026-12-18: dmem game VRAM priority
+## Live `dmem-priority` safety constraints
 
-A **root** system service was installed at the user's request to give games
-VRAM priority on this 2 GiB-UMA laptop. It is **outside** this project; no
-source code was modified — only these two documentation files were added.
+A **root** service `dmem-priority.service` is installed and expected **enabled and
+active** on the laptop. Its live files are `/usr/local/sbin/dmem-priority`,
+`/etc/systemd/system/dmem-priority.service`, and `/etc/dmem-priority.conf`; the repo
+copy is the `dmem-priority/` component (see
+[`dmem-priority/README.md`](dmem-priority/README.md) and the full design/rollback in
+[`docs/operations/dmem-game-vram-priority.md`](docs/operations/dmem-game-vram-priority.md)).
 
-- **Service:** `dmem-priority.service` — **enabled** and **active**.
-- **Daemon:** `/usr/local/sbin/dmem-priority` (root Python 3, 0.5 s loop).
-- **Config:** `/etc/dmem-priority.conf` (`PROTECT_MIB=1536`,
-  `DETECT_WINE_PROTON=1`, `EXTRA_GAME_GLOBS=`; installed if absent).
-- **What it does:** enables the kernel `dmem` device-memory cgroup controller
-  across the user cgroup chain and sets `dmem.min`/`dmem.low` = **1.5 GiB** on
-  detected game scopes, so amdgpu TTM evicts other cgroups' VRAM first when the
-  2 GiB UMA is under pressure.
-- **Games covered:** all Steam games (`app-steam-app*-*.scope`), Lutris,
-  Heroic, Bottles, Gamescope scopes, and any `app.slice` scope containing
-  `wine*`/`proton*`/`gamescope*` processes. Steam client (`app-gnome-steam-*`),
-  DSH (`app-gnome-dsh*`), Telegram and terminal scopes are **not** protected.
-  Other native games: add scope globs to `EXTRA_GAME_GLOBS` in the config.
-- **No background caps**, no CPU/GPU/power changes; **GameMode is inactive and
-  not enabled**.
-- **State note:** VRAM allocated before `dmem` was enabled stays charged to the
-  root cgroup until apps restart or reboot; a reboot gives clean per-scope
-  accounting (service re-enables at boot). Black Mesa has not been relaunched
-  since the final service install; dummy-scope tests passed.
-- **Known limit:** 2 GiB UMA (BIOS max 2 GiB, no 4 GiB option); dmem cannot fix
-  Black Mesa's 32-bit 4 GiB address-space limit. The only host OOM on this boot
-  was **s&box** (app 590830) on Dec 17 21:28 before the zram fix — **not** Black
-  Mesa (362890), which had no OOM/oomd/coredump.
+- **Do not** reboot, disable/stop/restart services, modify `/sys/fs/cgroup`, change
+  drivers, or modify live system files without the user's explicit consent.
+- **Do not** run `install.sh`, `uninstall.sh`, or `dmem-priority/{install,uninstall}.sh`
+  as part of documentation, test, or review work. Live deployment and `dmem-priority`
+  redeployment are separate, explicitly consented actions.
+- Root `install.sh`/`uninstall.sh` are power-control-only and must never reference or
+  manage `dmem-priority`; component scripts must never touch power-control files.
+- Full `dmem` accounting/controller reset needs a reboot; never reboot without
+  consent. Recorded live state/hashes:
+  [`docs/operations/laptop-state.md`](docs/operations/laptop-state.md).
+- Do not touch or link out-of-repo history/archives; keep durable knowledge in this
+  repository.
 
-**Before changing or removing any of this, read the details and rollback in
-[`dmem-game-vram-priority.md`](dmem-game-vram-priority.md).** Do not reboot,
-disable the service, or modify system cgroups without the user's consent.
+## Repository map and commands
 
-## Other documents
+- Repo map: [`docs/maintenance/repo-map.md`](docs/maintenance/repo-map.md). Docs index:
+  [`README.md`](README.md).
+- Test: `python3 -m unittest discover -s tests` (includes doc/link/dmem-component
+  checks; see [`docs/maintenance/testing.md`](docs/maintenance/testing.md)).
+- OpenSpec validation: `openspec validate --all --json`; list active changes:
+  `openspec list --json`.
+- Change recipes and definition of done:
+  [`docs/maintenance/changing-the-project.md`](docs/maintenance/changing-the-project.md).
+- Rollout/rollback safety:
+  [`docs/maintenance/rollout-and-rollback.md`](docs/maintenance/rollout-and-rollback.md).
+- Keep installed payload (`power/`, `scripts/`, `systemd/`, `acpi/`, `acpi-call/`,
+  `gnome-extension/`, `modules-load/`, `patches/`) at the repository root; `tools/` is
+  dev-only and not installed.
 
-- `dmem-game-vram-priority.md` — full design, detection, tests, state,
-  management and rollback for the dmem setup (read this before changing it).
-- `~/tm2119-power-control-archive/desktop-crash-analysis.md` and its
-  `diagnostics/` — older 2026-12-07 GNOME Shell/Rounded Window Corners and host
-  OOM investigation, unrelated to dmem.
+## Documentation and OpenSpec rules
+
+- One home per fact: user behavior in `docs/user/`, internals in `docs/architecture/`,
+  maintainer rules in `docs/maintenance/`, live records in `docs/operations/`,
+  durable behavior in `openspec/specs/`. Link other docs instead of duplicating.
+- Update code, tests, docs, and specs together for behavior changes. Pure
+  docs/tooling changes may set `skip_specs: true` in the change's `.openspec.yaml`;
+  never invent spec deltas for them.
+- Follow [`docs/maintenance/documentation.md`](docs/maintenance/documentation.md) for
+  doc-test targets, relative-link rules, reachability from `README.md`, and wrapping
+  style. Update doc tests when moving asserted content; do not weaken assertions.
+- OpenSpec lifecycle and archive rules:
+  [`docs/maintenance/openspec.md`](docs/maintenance/openspec.md). Archived changes are
+  immutable history; never archive another active change. If an archive makes an
+  active change's `MODIFIED` requirement block stale, make only the minimal mirror
+  sync (copying all current scenarios) or coordinate with its owner.
+- Never point docs at out-of-repo history/archives, and never present the removed
+  Mesa source-build flow as buildable (only
+  [`docs/maintenance/build-and-cleanup.md`](docs/maintenance/build-and-cleanup.md)
+  records it as historical/removed).

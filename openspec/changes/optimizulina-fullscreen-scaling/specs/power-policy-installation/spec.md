@@ -52,7 +52,7 @@ The installer SHALL install the extension preferences UI files, the extension `S
 
 ### Requirement: Uninstall preserves recovery state after failed restoration
 
-Uninstall SHALL delete saved runtime/conflict state and the RADV stock backup only after restoration is verified complete. When any conflict, side-effect (including fullscreen fractional scaling), GSD, PPD action, or RADV restore fails, uninstall SHALL report the failure, exit non-zero, and retain the saved state and recovery helper needed for a retry.
+Uninstall SHALL delete saved runtime/conflict state, recorded legacy ACPI module paths, and the RADV stock backup only after restoration and module cleanup are verified complete. When any conflict, side-effect (including fullscreen fractional scaling), GSD, PPD action, RADV restore, or ACPI/DKMS module cleanup fails, uninstall SHALL report the failure, exit non-zero, and retain the saved state, bundled source, and recovery helper needed for a retry.
 
 #### Scenario: Side-effect restoration fails during uninstall
 
@@ -63,3 +63,8 @@ Uninstall SHALL delete saved runtime/conflict state and the RADV stock backup on
 
 - **WHEN** the RADV helper cannot restore the stock driver or is unavailable while a patched driver is installed
 - **THEN** uninstall reports the failure and preserves the stock backup and a working restore path
+
+#### Scenario: ACPI module cleanup fails during uninstall
+
+- **WHEN** DKMS removal or legacy `acpi_call.ko` cleanup fails while automatic or legacy modules are installed
+- **THEN** uninstall reports the failure, exits non-zero, and retains the recorded module paths, bundled source, and helper needed for retry

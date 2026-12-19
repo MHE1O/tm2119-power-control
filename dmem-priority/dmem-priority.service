@@ -1,0 +1,14 @@
+[Unit]
+Description=Game VRAM priority via dmem cgroups
+After=local-fs.target
+ConditionPathExists=/sys/fs/cgroup/dmem.current
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/dmem-priority
+Restart=always
+RestartSec=2
+Nice=0
+
+[Install]
+WantedBy=multi-user.target

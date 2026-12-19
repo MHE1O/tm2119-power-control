@@ -10,21 +10,32 @@ from tm2119_power.config import PolicyConfig
 from tm2119_power.status import format_policy_status
 
 
-class ReadmeConsistencyTests(unittest.TestCase):
+def normalized(text):
+    return re.sub(r"\s+", " ", text)
+
+
+class DocumentationConsistencyTests(unittest.TestCase):
     def setUp(self):
         self.readme = (ROOT / "README.md").read_text()
+        self.config_doc = (ROOT / "docs/user/configuration.md").read_text()
+        self.usage_doc = (ROOT / "docs/user/usage.md").read_text()
+        self.radv_doc = (ROOT / "docs/architecture/radv-cu-fix.md").read_text()
+        docs = [ROOT / "README.md"]
+        docs.extend(sorted((ROOT / "docs/user").glob("*.md")))
+        docs.extend(sorted((ROOT / "docs/architecture").glob("*.md")))
+        self.corpus = " ".join(normalized(path.read_text()) for path in docs)
 
     def test_documented_config_keys_and_defaults_match_loader(self):
         defaults = PolicyConfig().to_dict()
         for key, value in defaults.items():
-            self.assertIn(f"`{key}`", self.readme, f"README missing config key {key}")
-            # Check the configuration table row carries a matching default.
+            self.assertIn(f"`{key}`", self.config_doc,
+                          f"docs/user/configuration.md missing config key {key}")
             row = next(
-                (line for line in self.readme.splitlines()
+                (line for line in self.config_doc.splitlines()
                  if line.startswith(f"| `{key}` |")),
                 None,
             )
-            self.assertIsNotNone(row, f"README config table missing row for {key}")
+            self.assertIsNotNone(row, f"config table missing row for {key}")
             if isinstance(value, bool):
                 default_text = "true" if value else "false"
             elif isinstance(value, (list, tuple)):
@@ -36,7 +47,7 @@ class ReadmeConsistencyTests(unittest.TestCase):
             else:
                 self.assertIn(f"`{default_text}`", row, row)
 
-    def test_readme_documents_required_behavior_and_commands(self):
+    def test_docs_document_required_behavior_and_commands(self):
         required = (
             "org.tm2119.PowerPolicy",
             "SelectProfile",
@@ -79,9 +90,10 @@ class ReadmeConsistencyTests(unittest.TestCase):
             "uninstall.sh",
         )
         for needle in required:
-            self.assertIn(needle, self.readme, f"README missing {needle!r}")
+            self.assertIn(needle, self.corpus, f"current docs missing {needle!r}")
 
-    def test_readme_documents_fixed_distribution_radv_flow(self):
+    def test_radv_doc_documents_fixed_distribution_flow(self):
+        radv_text = normalized(self.radv_doc)
         required = (
             "provision-fixed-radv.sh",
             "mesa-vulkan-drivers-git-freeworld",
@@ -95,16 +107,19 @@ class ReadmeConsistencyTests(unittest.TestCase):
             "no Mesa source build",
         )
         for needle in required:
-            self.assertIn(needle, self.readme, f"README missing {needle!r}")
+            self.assertIn(needle, radv_text,
+                          f"docs/architecture/radv-cu-fix.md missing {needle!r}")
         for forbidden in (
             "build-install-radv-rembrandt",
             "Mesa 26.2.6",
             "TM2119_MESA_",
         ):
-            self.assertNotIn(forbidden, self.readme)
+            self.assertNotIn(forbidden, self.corpus,
+                             f"current docs must not mention {forbidden!r}")
 
-    def test_readme_sample_status_matches_formatter(self):
-        sample_match = re.search(r"```text\n(GNOME ActiveProfile:.*?)```", self.readme, re.S)
+    def test_usage_status_sample_matches_formatter(self):
+        sample_match = re.search(r"```text\n(GNOME ActiveProfile:.*?)```",
+                                 self.usage_doc, re.S)
         self.assertIsNotNone(sample_match)
         line_text = sample_match.group(1).strip()
         sample_lines = line_text.splitlines()
