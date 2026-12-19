@@ -188,12 +188,18 @@ The daemon tracks whether a focused fullscreen Optimizulina game is running:
   stale saved scaling. Multi-monitor layouts and integer scales are left unchanged.
 - **Manual changes and failures:** if you change the scale manually during a game the
   daemon does not revert it; it latches the manual override for that fullscreen session
-  (persisting an overridden record when possible) and leaves the session alone. If
-  runtime-state persistence fails, the latch stays in memory with a pending error and
-  is retried, so the manual scale is still not overwritten. A failed `gdctl` command
-  records a pending error and retries without blocking profile switching. 60 Hz refresh
-  and scaling coordinate through a shared layout writer so both effects are restored
-  together.
+  (persisting an overridden record when possible) and leaves the session alone. Manual
+  changes are respected whenever a fullscreen game is active with scaling enabled, even
+  when scale `1` was not applied yet: if the session started at an integer scale or on
+  a multi-monitor layout, the daemon remembers that starting built-in scale and treats
+  a later different scale as a manual override (for example, keeping your scale when
+  an external monitor is unplugged) instead of applying scale `1`. Leaving fullscreen,
+  the game ending, or disabling the switch/policy resets the session so a later
+  fullscreen session applies normally. If runtime-state persistence fails, the latch
+  stays in memory with a pending error and is retried, so the manual scale is still not
+  overwritten. A failed `gdctl` command records a pending error and retries without
+  blocking profile switching. 60 Hz refresh and scaling coordinate through a shared
+  layout writer so both effects are restored together.
 - **Native-scaling trial:** the experimental `xwayland-native-scaling` procedure and
   rollback are in [`troubleshooting.md`](troubleshooting.md#fullscreen-scaling-and-native-scaling-trial);
   the toggle remains the supported fallback. Architecture and classification are in

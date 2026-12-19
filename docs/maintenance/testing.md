@@ -22,11 +22,11 @@ openspec validate --all --json
 openspec list --json
 ```
 
-**Observed baseline (2026-12-20, `fix-audit-findings` worktree, Python 3.14.10):**
-400 tests passed (`Ran 400 tests in 17.545s`). The previous
-`optimizulina-fullscreen-scaling` baseline was 390 tests. Runtime varies with machine
-load; treat ~16–30 s as the current baseline. The suite needs no root and never
-modifies the live system, services, cgroups, drivers, or out-of-repo files.
+**Observed baseline (2026-12-20, `fix-audit-recheck` worktree, Python 3.14.10):**
+405 tests passed (`Ran 405 tests in 17.150s`). The previous `fix-audit-findings`
+baseline was 400 tests. Runtime varies with machine load; treat ~16–30 s as the
+current baseline. The suite needs no root and never modifies the live system,
+services, cgroups, drivers, or out-of-repo files.
 
 Optional tools affect only conditional tests, which skip with a clear reason when
 unavailable:
@@ -105,10 +105,10 @@ tests only; unset them for normal installs and never point them at live files:
 | `tests/test_cli.py` | 9 | CLI `set`/`cycle`/`status`, daemon-first selection, PPD fallback, error propagation |
 | `tests/test_config_policy.py` | 30 | `PolicyConfig` defaults/roundtrip/validation/normalization (including `game_disable_fractional_scaling`); `PolicyEngine` profiles, manual precedence/persistence, games, low-battery rules, external holds |
 | `tests/test_cu_fix.py` | 32 | `tm2119-cu-fix check`/`fix`/`restore`/`retire-legacy`: fixed hashes, mixed architectures, backups, unknown drivers, failure preservation |
-| `tests/test_daemon.py` | 50 | Daemon startup/hotkey, AC game holds, performance apps, master toggle, low-battery, external holds, status snapshot, side-effect integration/recovery; Optimizulina state, real unified-scanner launcher hold/UID inhibition, fullscreen sensor polling budget/idle/async/hung/fallback, PID→scope mapping, multi-monitor gating, bounded layout re-check during fullscreen, mid-game policy/switch enable, scaling apply/restore/manual override/failure/startup stop |
+| `tests/test_daemon.py` | 52 | Daemon startup/hotkey, AC game holds, performance apps, master toggle, low-battery, external holds, status snapshot, side-effect integration/recovery; Optimizulina state, real unified-scanner launcher hold/UID inhibition, fullscreen sensor polling budget/idle/async/hung/fallback, PID→scope mapping, multi-monitor gating, bounded layout re-check during fullscreen, manual scale changes while scaling was inactive (integer/multi-monitor sessions), mid-game policy/switch enable, scaling apply/restore/manual override/failure/startup stop |
 | `tests/test_daemon_runtime.py` | 6 | GLib/D-Bus runtime wiring, subscriptions, owner-change resubscribe, startup ordering |
 | `tests/test_dbus_api.py` | 10 | `org.tm2119.PowerPolicy` methods, validation, polkit authorization, D-Bus object exposure |
-| `tests/test_display_scaling.py` | 21 | Shared multi-monitor layout parse/complete emit, single-builtin gate, refresh preserves external/non-primary monitors, scaling state machine (apply/restore/latch/manual override/pending/retry/stale/stop, failure-safe override persistence), combined 60 Hz + scale-1 composition/restore |
+| `tests/test_display_scaling.py` | 24 | Shared multi-monitor layout parse/complete emit, single-builtin gate, refresh preserves external/non-primary monitors, scaling state machine (apply/restore/latch/manual override/pending/retry/stale/stop, failure-safe override persistence, session-baseline manual changes while inactive, cleanup-recovery status), combined 60 Hz + scale-1 composition/restore |
 | `tests/test_dmem_component.py` | 8 | Sandboxed fake-root/fake-`systemctl` install/uninstall, four-artifact set (including self-contained detector copy)/modes/config preservation, ownership boundary grep, snapshot provenance hashes/mode, `bash -n` |
 | `tests/test_dmem_daemon.py` | 9 | Fake-cgroup/proc/config dmem daemon: unified game protection, helper non-protection, clearing on set exit, stale startup reconciliation, other-region preservation, settings reload, `+dmem` chain enablement, detector-load failure safety, UnifiedGameScanner/detector parity with Optimizulina |
 | `tests/test_docs.py` | 5 | Config keys/defaults table in `docs/user/configuration.md`, required behavior/commands across README+user+architecture docs, fixed-RADV docs, Optimizulina classification/sensor/scaling/trial and dmem ops docs, status sample in `docs/user/usage.md` |
