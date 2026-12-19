@@ -298,7 +298,8 @@ class DaemonHarness:
                  on_ac=True, percentage=80.0, initial_hardware=None,
                  actions_enabled=False, schedule_reconcile=None,
                  fullscreen_sensor=None, scope_resolver=None,
-                 sensor_poll_interval=0.75, sensor_timeout=0.8):
+                 sensor_poll_interval=0.75, sensor_timeout=0.8,
+                 layout_recheck_interval=2.0):
         self.test = testcase
         self.tmp = testcase.temporary
         root = Path(self.tmp.name)
@@ -338,6 +339,7 @@ class DaemonHarness:
             scope_resolver=scope_resolver,
             sensor_poll_interval=sensor_poll_interval,
             sensor_timeout=sensor_timeout,
+            layout_recheck_interval=layout_recheck_interval,
         )
 
     def initialize(self):
@@ -1272,7 +1274,8 @@ class OptimizulinaDaemonTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def scaling_harness(self, *, config=None, sensor=None, layout=None,
-                        sensor_poll_interval=0.75):
+                        sensor_poll_interval=0.75,
+                        layout_recheck_interval=2.0):
         from tm2119_power.display_scaling import FullscreenScalingController
         from tm2119_power.side_effects import SideEffectCoordinator
         try:
@@ -1286,6 +1289,7 @@ class OptimizulinaDaemonTests(unittest.TestCase):
             config=config,
             fullscreen_sensor=sensor,
             sensor_poll_interval=sensor_poll_interval,
+            layout_recheck_interval=layout_recheck_interval,
         )
         scaling = FullscreenScalingController(runner, harness.runtime_store)
         harness.core.side_effects = SideEffectCoordinator(
@@ -1691,6 +1695,92 @@ class OptimizulinaDaemonTests(unittest.TestCase):
         self.assertTrue(snapshot["optimizulina"]["fullscreen"])
         self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
         self.assertEqual(harness.gdctl.sets(), [])
+
+    def test_layout_change_during_fullscreen_is_re_evaluated_at_bounded_interval(self):
+        try:
+            from tests.test_display_scaling import (
+                MULTI_LAYOUT, SINGLE_LAYOUT,
+            )
+        except ImportError:
+            from test_display_scaling import MULTI_LAYOUT, SINGLE_LAYOUT
+        harness = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True),
+            layout=MULTI_LAYOUT,
+        )
+        self.fullscreen_game(harness)
+        snapshot = harness.initialize()
+        self.assertTrue(snapshot["optimizulina"]["fullscreen"])
+        self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.sets(), [])
+        applied_before = list(harness.backend.applied)
+        osds_before = list(harness.backend.osds)
+        self.assertEqual(applied_before, ["performance"])
+        # External monitor unplugged mid-game: layout becomes single built-in
+        # while the focused fullscreen game keeps running.
+        harness.gdctl.connectors = {
+            connector.name: connector for connector in SINGLE_LAYOUT.connectors
+        }
+        harness.gdctl.logicals = [
+            {
+                "index": logical.index,
+                "x": logical.x,
+                "y": logical.y,
+                "scale": logical.scale,
+                "transform": logical.transform,
+                "primary": logical.primary,
+                "connectors": list(logical.connectors),
+            }
+            for logical in SINGLE_LAYOUT.logical_monitors
+        ]
+        harness.gdctl.commands.clear()
+        harness.clock["now"] = 1.5
+        harness.core.poll_fullscreen()
+        self.assertEqual(harness.gdctl.sets(), [])
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        # At the bounded re-check interval the daemon re-evaluates the layout
+        # and applies scale 1 without waiting for another event.
+        harness.clock["now"] = 2.0
+        harness.core.poll_fullscreen()
+        snapshot = harness.core.last_status
+        self.assertEqual(snapshot["optimizulina"]["scaling"]["state"], "applied")
+        self.assertTrue(snapshot["optimizulina"]["scaling"]["active"])
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        self.assertEqual(len(harness.gdctl.sets()), 1)
+        self.assertEqual(harness.backend.applied, applied_before)
+        self.assertEqual(harness.backend.osds, osds_before)
+        # Re-checking unchanged state performs a bounded layout read only: no
+        # extra profile apply, OSD, or display write.
+        harness.gdctl.commands.clear()
+        harness.clock["now"] = 4.0
+        harness.core.poll_fullscreen()
+        self.assertEqual(harness.gdctl.sets(), [])
+        self.assertTrue(harness.gdctl.commands)
+        self.assertTrue(
+            all(command[0] == "show" for command in harness.gdctl.commands)
+        )
+        self.assertEqual(harness.backend.applied, applied_before)
+        self.assertEqual(harness.backend.osds, osds_before)
+        self.assertEqual(harness.gdctl.current_scale(), "1")
+        # Turning the switch off restores the prior scale and stops layout
+        # re-checking; a later poll invokes no display helper.
+        harness.core.update_policy({"game_disable_fractional_scaling": False})
+        self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        harness.gdctl.commands.clear()
+        harness.clock["now"] = 8.0
+        harness.core.poll_fullscreen()
+        self.assertEqual(harness.gdctl.commands, [])
+        self.assertEqual(harness.gdctl.sets(), [])
+        # Idle daemon with the switch on spawns neither sensor nor gdctl calls.
+        idle = self.scaling_harness(
+            config=PolicyConfig(game_disable_fractional_scaling=True)
+        )
+        idle.initialize()
+        idle.gdctl.commands.clear()
+        for step in range(1, 6):
+            idle.clock["now"] = float(step) * 2.0
+            idle.core.poll_fullscreen()
+        self.assertEqual(idle.sensor.calls, 0)
+        self.assertEqual(idle.gdctl.commands, [])
 
     def test_policy_or_switch_enabled_mid_game_applies_scaling(self):
         harness = self.scaling_harness(

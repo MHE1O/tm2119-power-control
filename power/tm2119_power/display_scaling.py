@@ -50,6 +50,13 @@ class FullscreenScalingController:
         self.store = store
         self.log = logger
         self.pending = False
+        # In-memory manual-override latch for the current fullscreen session. It
+        # is independent of runtime-state persistence so a store write failure
+        # cannot make a later reconcile re-apply scale 1 over the user's scale.
+        self._override_latch = False
+        self._override_details: dict | None = None
+        self._override_persist_failed = False
+        self._record_cleanup_pending = False
         self._status = {
             "enabled": False,
             "active": False,
@@ -101,6 +108,99 @@ class FullscreenScalingController:
     def _clear_record(self) -> None:
         self.store.remove(self.KEY)
 
+    def _safe_clear_record(self) -> str | None:
+        try:
+            self._clear_record()
+        except OSError as error:
+            self.log.warning(
+                "Could not clear fullscreen scaling state: %s", error
+            )
+            self._record_cleanup_pending = True
+            return f"could not clear fullscreen scaling state: {error}"
+        self._record_cleanup_pending = False
+        return None
+
+    def _override_record(self) -> dict:
+        details = self._override_details or {}
+        return {
+            "active": False,
+            "overridden": True,
+            "connector": details.get("connector"),
+            "prior_scale": details.get("prior_scale"),
+        }
+
+    def _persist_override_record(self) -> str | None:
+        try:
+            self._save_record(self._override_record())
+        except OSError as error:
+            self.log.warning(
+                "Could not save fullscreen scaling override state: %s", error
+            )
+            self._override_persist_failed = True
+            return f"could not save fullscreen scaling override state: {error}"
+        self._override_persist_failed = False
+        self.pending = False
+        self._status["error"] = None
+        return None
+
+    def _activate_override_latch(self, details: dict) -> dict:
+        self._override_latch = True
+        self._override_details = {
+            "connector": details.get("connector"),
+            "prior_scale": details.get("prior_scale"),
+        }
+        error = self._persist_override_record()
+        if error is not None:
+            self.pending = True
+        self._status.update({
+            "active": False,
+            "state": "overridden",
+            "pending": bool(self.pending),
+            "error": error,
+            "overridden": True,
+            "connector": self._override_details["connector"],
+            "prior_scale": self._override_details["prior_scale"],
+        })
+        return self.status()
+
+    def _reconcile_override_latch(self, fullscreen: bool, enabled: bool) -> dict:
+        if not enabled or not fullscreen:
+            return self._clear_override_latch()
+        if self._override_persist_failed:
+            error = self._persist_override_record()
+            if error is not None:
+                self.pending = True
+                self._status["error"] = error
+        details = self._override_details or {}
+        self._status.update({
+            "active": False,
+            "state": "overridden",
+            "pending": bool(self.pending),
+            "error": self._status.get("error"),
+            "overridden": True,
+            "connector": details.get("connector"),
+            "prior_scale": details.get("prior_scale"),
+        })
+        return self.status()
+
+    def _clear_override_latch(self) -> dict:
+        self._override_latch = False
+        self._override_details = None
+        self._override_persist_failed = False
+        error = self._safe_clear_record()
+        self.pending = error is not None
+        self._status.update({
+            "active": False,
+            "state": "inactive",
+            "pending": bool(self.pending),
+            "error": error,
+            "overridden": False,
+            "connector": None,
+            "prior_scale": None,
+            "current_scale": None,
+        })
+        return self.status()
+
     def _fail(self, message: str, *, active: bool) -> None:
         self.log.warning("%s; will retry", message)
         self.pending = True
@@ -130,15 +230,40 @@ class FullscreenScalingController:
         fullscreen = bool(fullscreen)
         enabled = bool(enabled)
         self._status["enabled"] = enabled
-        record = self._load_record()
 
-        # A manual scale override latches for the current fullscreen session.
+        # An in-memory manual-override latch skips apply/restore for this session
+        # even if persisting the overridden record failed.
+        if self._override_latch:
+            return self._reconcile_override_latch(fullscreen, enabled)
+
+        if self._record_cleanup_pending:
+            error = self._safe_clear_record()
+            if error is not None:
+                self.pending = True
+                self._status.update({
+                    "active": False,
+                    "state": "inactive",
+                    "pending": True,
+                    "error": error,
+                    "overridden": False,
+                })
+                return self.status()
+            self.pending = False
+            self._status["error"] = None
+            record = None
+        else:
+            record = self._load_record()
+
+        # A persisted manual-override record latches for the current session.
         if record and record.get("overridden") and not record.get("active"):
             if not enabled or not fullscreen:
-                self._clear_record()
-                self._set_inactive()
-                self._status.update({"connector": None, "current_scale": None})
-                return self.status()
+                return self._clear_override_latch()
+            self._override_latch = True
+            self._override_details = {
+                "connector": record.get("connector"),
+                "prior_scale": record.get("prior_scale"),
+            }
+            self._override_persist_failed = False
             self.pending = False
             self._status.update({
                 "active": False,
@@ -146,6 +271,8 @@ class FullscreenScalingController:
                 "pending": False,
                 "error": None,
                 "overridden": True,
+                "connector": record.get("connector"),
+                "prior_scale": record.get("prior_scale"),
             })
             return self.status()
 
@@ -173,39 +300,29 @@ class FullscreenScalingController:
                 self._fail("display layout has no scale for the built-in monitor", active=True)
                 return self.status()
             if not is_applied_scale(observed):
-                # Manual user scale change wins; never overwrite it.
-                self._clear_record()
+                # Manual user scale change wins; never overwrite it. Latch in
+                # memory first so a runtime-store write failure cannot let a
+                # later reconcile re-apply scale 1 over the user's value.
                 self.log.info(
                     "Built-in scale changed manually to %s while applied; "
-                    "clearing saved fullscreen scaling state",
+                    "latching manual override for this fullscreen session",
                     observed,
                 )
-                self.pending = False
                 if fullscreen and enabled:
-                    self._save_record({
-                        "active": False,
-                        "overridden": True,
+                    return self._activate_override_latch({
                         "connector": connector or builtin.name,
                         "prior_scale": prior,
                     })
-                    self._status.update({
-                        "active": False,
-                        "state": "overridden",
-                        "pending": False,
-                        "error": None,
-                        "overridden": True,
-                        "connector": connector or builtin.name,
-                        "prior_scale": prior,
-                    })
-                else:
-                    self._status.update({
-                        "active": False,
-                        "state": "inactive",
-                        "pending": False,
-                        "error": None,
-                        "overridden": False,
-                        "prior_scale": prior,
-                    })
+                error = self._safe_clear_record()
+                self.pending = error is not None
+                self._status.update({
+                    "active": False,
+                    "state": "inactive",
+                    "pending": bool(self.pending),
+                    "error": error,
+                    "overridden": False,
+                    "prior_scale": prior,
+                })
                 return self.status()
             if fullscreen and enabled:
                 # Latched applied: do not re-run gdctl set while fullscreen holds.
@@ -331,6 +448,11 @@ class FullscreenScalingController:
     # Stop / uninstall restoration
     # ------------------------------------------------------------------
     def restore_saved_state(self) -> bool:
+        if self._override_latch:
+            self._clear_override_latch()
+            return not self._record_cleanup_pending
+        if self._record_cleanup_pending:
+            return self._safe_clear_record() is None
         record = self._load_record()
         if record is None:
             return False

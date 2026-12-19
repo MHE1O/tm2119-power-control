@@ -278,6 +278,57 @@ class DmemDetectionAndProtectionTests(unittest.TestCase):
         )
         self.assertNotIn(str(f.app_slice / "app-gnome-dsh-1.scope"), dmem_scopes)
 
+    def test_power_unified_scanner_matches_dmem_game_scope_set(self):
+        f = self.fixture
+        f.current_scope = "app-gnome-lutris-1.scope"
+        f.process(711, "lutris", ["/usr/bin/lutris"])
+        f.scope("app-gnome-lutris-1.scope", [711])
+        f.current_scope = "app-gnome-steam-1.scope"
+        f.process(712, "game.exe", ["/game/game.exe"], {"SteamAppId": "730"})
+        f.scope("app-gnome-steam-1.scope", [712])
+        f.current_scope = "app-gnome-mygame-1.scope"
+        f.process(713, "wine64-preloader", ["/usr/bin/wine64-preloader"])
+        f.scope("app-gnome-mygame-1.scope", [713])
+        # A helper-only Lutris scope with an inherited Steam marker is not a
+        # game for either dmem or the power daemon's unified scanner.
+        f.current_scope = "app-gnome-lutris-2.scope"
+        f.process(
+            714,
+            "lutris-wrapper",
+            ["/usr/bin/lutris-wrapper"],
+            {"SteamAppId": "999"},
+        )
+        f.scope("app-gnome-lutris-2.scope", [714])
+        f.current_scope = "app-gnome-dsh-1.scope"
+        f.process(715, "dsh", ["/opt/dsh/dsh"])
+        f.scope("app-gnome-dsh-1.scope", [715])
+
+        power_dir = str(ROOT / "power")
+        if power_dir not in sys.path:
+            sys.path.insert(0, power_dir)
+        from tm2119_power.activity import UnifiedGameScanner
+
+        dmem_scopes = f.module.detect_game_scopes()
+        result = UnifiedGameScanner(
+            f.cgroup, f.proc, settings_path=f.conf
+        ).scan()
+        power_scopes = {str(f.app_slice / scope) for scope in result.scopes}
+        self.assertTrue(result.active)
+        self.assertEqual(power_scopes, dmem_scopes)
+        self.assertEqual(
+            power_scopes,
+            {
+                str(f.app_slice / "app-gnome-lutris-1.scope"),
+                str(f.app_slice / "app-gnome-steam-1.scope"),
+                str(f.app_slice / "app-gnome-mygame-1.scope"),
+            },
+        )
+        self.assertNotIn(
+            str(f.app_slice / "app-gnome-lutris-2.scope"), power_scopes
+        )
+        self.assertEqual(result.app_ids, ("730",))
+        self.assertNotIn("999", result.app_ids)
+
     def test_detector_load_failure_does_not_clear_protection(self):
         f = self.fixture
         f.current_scope = "app-gnome-lutris-1.scope"

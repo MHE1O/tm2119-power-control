@@ -88,7 +88,6 @@ class UnifiedGameScanner:
         )
 
     def scan(self) -> SteamActivity:
-        steam = self.steam_scanner.scan()
         settings = self.settings_cache.get()
         detected = optimizulina.detect_games(
             self.cgroup_root,
@@ -97,38 +96,22 @@ class UnifiedGameScanner:
             app_slice_dirs=self.app_slice_dirs,
             ignored_names=self.ignored_names,
         )
-        scopes: list[str] = list(steam.scopes)
-        for name in detected.game_scopes:
-            if name not in scopes:
-                scopes.append(name)
-        app_ids: list[str] = list(steam.app_ids)
-        for marker in detected.app_ids:
-            if marker not in app_ids:
-                app_ids.append(marker)
-        pids: list[int] = list(steam.pids)
-        for pid in detected.pids:
-            if pid not in pids:
-                pids.append(pid)
-        uids: list[int] = list(steam.uids)
-        for uid in detected.uids:
-            if uid not in uids:
-                uids.append(uid)
-        pid_scopes: list[tuple[int, str]] = list(detected.pid_scopes)
-        mapped = {pid for pid, _scope in pid_scopes}
-        for pid in steam.pids:
-            if pid in mapped:
-                continue
-            if len(scopes) == 1:
-                pid_scopes.append((pid, scopes[0]))
-                mapped.add(pid)
+        # The shared detector is authoritative: raw Steam marker scans would
+        # re-admit helper-only launcher scopes that carry an inherited marker.
+        # Keep `used_fallback` as Steam fallback metadata derived from the
+        # detected set (a non-Steam-scope marker game was matched via fallback).
+        used_fallback = bool(
+            detected.used_fallback
+            and any("steam-marker" in scope.reasons for scope in detected.scopes)
+        )
         return SteamActivity(
-            active=bool(steam.active or detected.active),
-            app_ids=tuple(app_ids),
-            pids=tuple(pids),
-            uids=tuple(uids),
-            used_fallback=bool(steam.active and steam.used_fallback),
-            scopes=tuple(scopes),
-            pid_scopes=tuple(pid_scopes),
+            active=detected.active,
+            app_ids=detected.app_ids,
+            pids=detected.pids,
+            uids=detected.uids,
+            used_fallback=used_fallback,
+            scopes=detected.game_scopes,
+            pid_scopes=detected.pid_scopes,
         )
 
 

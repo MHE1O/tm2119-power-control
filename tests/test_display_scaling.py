@@ -284,6 +284,30 @@ class RefreshMultiMonitorTests(unittest.TestCase):
         self.assertEqual(runner.current_mode("HDMI-1"), "3840x2160@60.000")
 
 
+class FailingStore:
+    """Runtime store wrapper that can fail all writes on demand."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.fail_writes = False
+        self.writes = 0
+
+    def load(self):
+        return self.inner.load()
+
+    def update(self, **values):
+        self.writes += 1
+        if self.fail_writes:
+            raise OSError("simulated runtime state write failure")
+        return self.inner.update(**values)
+
+    def remove(self, key):
+        self.writes += 1
+        if self.fail_writes:
+            raise OSError("simulated runtime state write failure")
+        return self.inner.remove(key)
+
+
 class FullscreenScalingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -477,6 +501,94 @@ class FullscreenScalingTests(unittest.TestCase):
         status = controller.reconcile(True, True)
         self.assertTrue(status["active"])
         self.assertEqual(len(runner.sets()), 1)
+
+    def test_manual_override_latch_survives_state_store_failure(self):
+        runner = StatefulGdctl(SINGLE_LAYOUT)
+        failing = FailingStore(self.store)
+        controller = FullscreenScalingController(runner, failing)
+        status = controller.reconcile(True, True)
+        self.assertTrue(status["active"])
+        self.assertEqual(runner.current_scale(), "1")
+        # The user changes scale manually while fullscreen stays active; the
+        # runtime store fails when the overridden record is persisted.
+        runner.logicals[0]["scale"] = "1.25"
+        failing.fail_writes = True
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertFalse(status["active"])
+        self.assertEqual(status["state"], "overridden")
+        self.assertTrue(status["overridden"])
+        self.assertTrue(status["pending"])
+        self.assertIn("override state", status["error"])
+        self.assertEqual(runner.sets(), [])
+        self.assertEqual(runner.current_scale(), "1.25")
+        # While latched, a repeated reconcile does not apply scale 1 or touch
+        # display helpers; it retries persistence and keeps the error pending.
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertFalse(status["active"])
+        self.assertEqual(status["state"], "overridden")
+        self.assertTrue(status["overridden"])
+        self.assertTrue(status["pending"])
+        self.assertIn("override state", status["error"])
+        self.assertEqual(runner.commands, [])
+        self.assertEqual(runner.current_scale(), "1.25")
+        # Losing fullscreen clears the in-memory latch even while store clears
+        # still fail, and reports the pending cleanup error.
+        status = controller.reconcile(False, True)
+        self.assertEqual(status["state"], "inactive")
+        self.assertFalse(status["overridden"])
+        self.assertTrue(status["pending"])
+        self.assertIn("clear fullscreen scaling state", status["error"])
+        self.assertEqual(runner.commands, [])
+        self.assertEqual(runner.current_scale(), "1.25")
+        # Once the store recovers, the stale record is cleared and a later
+        # fullscreen session applies scale 1 normally.
+        failing.fail_writes = False
+        runner.logicals[0]["scale"] = "1.6666666269302368"
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertFalse(status["pending"])
+        self.assertIsNone(status["error"])
+        self.assertEqual(status["state"], "applied")
+        self.assertTrue(status["active"])
+        self.assertEqual(runner.current_scale(), "1")
+        self.assertEqual(len(runner.sets()), 1)
+        saved = self.store.load()["fullscreen_scaling"]
+        self.assertTrue(saved["active"])
+        self.assertNotIn("overridden", saved)
+
+    def test_manual_override_latch_persists_after_store_recovers(self):
+        runner = StatefulGdctl(SINGLE_LAYOUT)
+        failing = FailingStore(self.store)
+        controller = FullscreenScalingController(runner, failing)
+        controller.reconcile(True, True)
+        runner.logicals[0]["scale"] = "1.25"
+        failing.fail_writes = True
+        runner.commands.clear()
+        status = controller.reconcile(True, True)
+        self.assertEqual(status["state"], "overridden")
+        self.assertTrue(status["pending"])
+        # Store recovers while fullscreen still holds: retry persists the
+        # overridden record and clears the pending error without a display write.
+        failing.fail_writes = False
+        status = controller.reconcile(True, True)
+        self.assertFalse(status["pending"])
+        self.assertIsNone(status["error"])
+        self.assertEqual(status["state"], "overridden")
+        self.assertTrue(status["overridden"])
+        saved = self.store.load()["fullscreen_scaling"]
+        self.assertTrue(saved["overridden"])
+        self.assertFalse(saved["active"])
+        self.assertEqual(saved["connector"], "eDP-1")
+        self.assertEqual(saved["prior_scale"], "1.6666666269302368")
+        self.assertEqual(runner.sets(), [])
+        self.assertEqual(runner.current_scale(), "1.25")
+        # Losing fullscreen clears the persisted override latch.
+        status = controller.reconcile(False, True)
+        self.assertEqual(status["state"], "inactive")
+        self.assertFalse(status["overridden"])
+        self.assertNotIn("fullscreen_scaling", self.store.load())
 
     def test_manual_change_before_exit_is_not_overwritten(self):
         runner, controller = self.controller()

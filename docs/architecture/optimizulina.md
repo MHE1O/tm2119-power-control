@@ -141,8 +141,16 @@ not enable scaling.
   the default-off switch.
 - Each sensor call has a short timeout (≤ 1 s), never overlaps a previous in-flight
   call, and is isolated from the main loop in the GLib runtime so a hung helper does
-  not block PPD/UPower policy handling. The sensor result is cached and `gdctl show`
-  runs around transitions, not on every sensor poll.
+  not block PPD/UPower policy handling. The sensor result is cached; layout reads
+  (`gdctl show`) happen around transitions and on the bounded layout re-check below,
+  not on every sensor poll.
+- While a focused fullscreen Optimizulina game is active with automatic policy and
+  `game_disable_fractional_scaling` enabled, the daemon also re-checks the current
+  display layout at a bounded interval (default 2 s, never on idle paths) and
+  re-evaluates scaling. This applies scale `1` after a layout change such as
+  unplugging an external monitor without waiting for an unrelated power, profile, or
+  activity event; unchanged state performs no profile apply, OSD announcement, or
+  display-configuration write.
 - No sensor polling happens while idle or after the game ends; idle paths keep their
   existing no-helper behavior.
 - If the sensor becomes unavailable while scaling is applied, the daemon fails safe:
@@ -155,7 +163,7 @@ opt-in switch. `FullscreenScalingController` in `power/tm2119_power/display_scal
 applies when the switch and automatic policy are on, the sensor reports a focused
 fullscreen Optimizulina game, and the display configuration is a single logical
 monitor containing the built-in panel with a fractional scale. Multi-monitor
-configurations skip scaling entirely (`fullscreen` may still be true); a non-integer
+configurations skip scaling entirely (`fullscreen` may still be true); an integer
 scale such as `1` or `2` is left unchanged.
 
 `power/tm2119_power/display_layout.py` is the shared parser/writer for
@@ -175,8 +183,11 @@ State machine:
    transform, position, and primary status, then latch `applied` so sensor polling
    does not re-run the write.
 2. Compare only the owned scale. If the observed built-in scale differs from 1 while
-   applied, treat it as a manual user change: clear the saved state, mark
-   `overridden`, and do not re-apply or restore for that fullscreen session. Mode
+   applied, treat it as a manual user change: keep an in-memory `overridden` latch for
+   the current fullscreen session (persisting the overridden record when possible) and
+   do not re-apply or restore while latched. If runtime-state persistence fails, the
+   latch and a pending/error status stay in memory and persistence is retried; losing
+   fullscreen, ending the game, or toggling the switch off clears the latch. Mode
    changes by refresh are not overrides.
 3. Restore the saved prior scale using the current layout (preserving current mode,
    transform, position, primary, and all monitors) on fullscreen/focus loss, sensor
@@ -186,9 +197,11 @@ State machine:
    stale state so a manual change wins. A failed `gdctl` command records a pending
    error and is retried without blocking profile switching.
 
-The controller also exposes `restore_saved_state()` for uninstall (called by
-`migration.py` alongside refresh/brightness/USB/xray) and `restore_all()` for service
-stop. Errors keep the saved state for retry and make uninstall exit non-zero.
+The controller exposes `restore_saved_state()` for uninstall (called by
+`migration.py` alongside refresh/brightness/USB/xray). Service stop is handled by
+`SideEffectCoordinator.restore_all()` in `side_effects.py`, which reconciles scaling
+off along with the other managed side effects. Errors keep the saved state for retry
+and make uninstall exit non-zero.
 
 ## `dmem-priority` independence
 

@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -251,13 +252,18 @@ class ExtensionSensorTests(unittest.TestCase):
 
 class OrchestratorTests(unittest.TestCase):
     class Source:
-        def __init__(self, result=None, error=None):
+        def __init__(self, result=None, error=None, sleep_timeout=False):
             self.result = result
             self.error = error
+            self.sleep_timeout = sleep_timeout
             self.calls = 0
+            self.timeouts = []
 
         def read(self, timeout=None):
             self.calls += 1
+            self.timeouts.append(timeout)
+            if self.sleep_timeout and timeout is not None:
+                time.sleep(max(0.0, float(timeout)))
             if self.error is not None:
                 raise self.error
             return self.result
@@ -287,6 +293,43 @@ class OrchestratorTests(unittest.TestCase):
         self.assertFalse(state.fullscreen)
         self.assertEqual(state.pid, 10)
         self.assertEqual(x11.calls, 0)
+
+    def test_extension_timeout_leaves_budget_for_x11_fallback(self):
+        extension = self.Source(
+            error=subprocess.TimeoutExpired(["gdbus"], 0.4),
+            sleep_timeout=True,
+        )
+        x11 = self.Source(result=FocusedWindowState(True, 20, "other", "x11"))
+        sensor = FullscreenSensor(extension=extension, x11=x11)
+        started = time.monotonic()
+        state = sensor.read()
+        elapsed = time.monotonic() - started
+        self.assertEqual(state.source, "x11")
+        self.assertEqual(state.pid, 20)
+        self.assertEqual(extension.calls, 1)
+        self.assertEqual(x11.calls, 1)
+        # The default 0.8 s budget caps the extension at 0.4 s and still leaves
+        # a positive X11 share after an extension timeout.
+        self.assertGreater(extension.timeouts[0], 0.0)
+        self.assertLessEqual(extension.timeouts[0], 0.4 + 1e-6)
+        self.assertGreater(x11.timeouts[0], 0.0)
+        self.assertLessEqual(x11.timeouts[0], 0.8)
+        self.assertLessEqual(elapsed, 0.8)
+
+    def test_smaller_caller_timeout_splits_budget_proportionally(self):
+        extension = self.Source(
+            error=SensorUnavailable("extension timed out"),
+            sleep_timeout=True,
+        )
+        x11 = self.Source(error=SensorUnavailable("x11 down"))
+        sensor = FullscreenSensor(extension=extension, x11=x11)
+        with self.assertRaises(SensorUnavailable) as captured:
+            sensor.read(timeout=0.4)
+        message = str(captured.exception)
+        self.assertIn("extension", message)
+        self.assertIn("x11", message)
+        self.assertLessEqual(extension.timeouts[0], 0.2 + 1e-6)
+        self.assertGreater(x11.timeouts[0], 0.0)
 
     def test_both_unavailable_raises_with_both_sources(self):
         extension = self.Source(error=SensorUnavailable("extension down"))

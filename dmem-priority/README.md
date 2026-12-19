@@ -108,7 +108,7 @@ power-control installers.
 
 ## Verification
 
-- `bash -n dmem-priority/install.sh dmem-priority/uninstall.sh`.
+- `bash -n dmem-priority/install.sh && bash -n dmem-priority/uninstall.sh`.
 - `tests/test_dmem_component.py` runs the scripts in a temporary fake-root with a
   fake `systemctl` through the test-only environment overrides `DMEM_PRIORITY_ROOT`
   and `DMEM_PRIORITY_SYSTEMCTL` (unset for real use). It checks fixed modes, detector

@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "power"))
 
+import optimizulina
 from tm2119_power.activity import (
     PerfAppDetector,
     SteamActivity,
@@ -350,6 +351,49 @@ class UnifiedGameScannerTests(unittest.TestCase):
         self.assertFalse(result.active)
         self.assertEqual(result.app_ids, ())
         self.assertEqual(result.scopes, ())
+
+    def test_helper_only_lutris_scope_with_steam_marker_is_not_a_game(self):
+        self.fixture.process(
+            430,
+            "lutris-wrapper",
+            ["/usr/bin/lutris-wrapper"],
+            {"SteamAppId": "730"},
+        )
+        self.fixture.scope("app-gnome-lutris-7.scope", [430])
+        detected = optimizulina.detect_games(
+            self.fixture.cgroup,
+            self.fixture.proc,
+            settings=optimizulina.DetectionSettings(),
+        )
+        self.assertFalse(detected.active)
+        result = self.scanner().scan()
+        self.assertFalse(result.active)
+        self.assertEqual(result.scopes, ())
+        self.assertEqual(result.app_ids, ())
+        self.assertEqual(result.pids, ())
+        self.assertEqual(result.uids, ())
+        self.assertEqual(result.pid_scopes, ())
+        self.assertFalse(result.used_fallback)
+
+    def test_marker_game_outside_steam_scope_uses_fallback_and_detector_fields(self):
+        self.fixture.process(431, "cs2", ["/game/cs2"], {"SteamAppId": "730"})
+        self.fixture.scope("app-gnome-org.gnome.Terminal-1.scope", [431])
+        detected = optimizulina.detect_games(
+            self.fixture.cgroup,
+            self.fixture.proc,
+            settings=optimizulina.DetectionSettings(),
+        )
+        result = self.scanner().scan()
+        self.assertEqual(result.active, detected.active)
+        self.assertTrue(result.active)
+        self.assertEqual(result.scopes, detected.game_scopes)
+        self.assertEqual(result.app_ids, detected.app_ids)
+        self.assertEqual(result.pids, detected.pids)
+        self.assertEqual(result.uids, detected.uids)
+        self.assertEqual(result.pid_scopes, detected.pid_scopes)
+        self.assertEqual(result.scopes, ("app-gnome-org.gnome.Terminal-1.scope",))
+        self.assertEqual(result.app_ids, ("730",))
+        self.assertTrue(result.used_fallback)
 
     def test_cross_source_handoff_inside_grace_and_uid(self):
         self.fixture.process(410, "game.exe", ["/game/game.exe"], {"SteamAppId": "100"})

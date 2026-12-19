@@ -47,7 +47,17 @@ def _sha256(path: Path) -> str:
 
 class ProvisionHarness(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = None
+        self._create_harness(tempfile.TemporaryDirectory())
+
+    def tearDown(self):
+        if self.temporary is not None:
+            self.temporary.cleanup()
+
+    def _create_harness(self, temporary):
+        if self.temporary is not None:
+            self.temporary.cleanup()
+        self.temporary = temporary
         self.root = Path(self.temporary.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
@@ -95,9 +105,6 @@ class ProvisionHarness(unittest.TestCase):
         self.vulkaninfo_log = self.logs / "vulkaninfo.log"
         self._write_common_stubs()
 
-    def tearDown(self):
-        self.temporary.cleanup()
-
     def _write_common_stubs(self):
         _write_executable(
             self.bin / "vulkaninfo",
@@ -141,16 +148,23 @@ esac
 printf 'rpm %s\\n' "$*" >> "{self.logs / 'rpm.log'}"
 path=""
 for arg in "$@"; do path="$arg"; done
-case "$path" in
-    *lib32*|*i386*|*i686*)
-        pkg="${{FAKE_RPM_PKG_32:-mesa-vulkan-drivers-git-freeworld}}"
-        arch="${{FAKE_RPM_ARCH_32:-i686}}"
-        ;;
-    *)
-        pkg="${{FAKE_RPM_PKG_64:-mesa-vulkan-drivers-git-freeworld}}"
-        arch="${{FAKE_RPM_ARCH_64:-x86_64}}"
-        ;;
-esac
+is32=0
+if [ -n "${{FAKE_DRIVER_32:-}}" ] && [ "$path" = "$FAKE_DRIVER_32" ]; then
+    is32=1
+else
+    case "$path" in
+        */lib32/libvulkan_radeon.so|*/i386-linux-gnu/libvulkan_radeon.so|*/i686-linux-gnu/libvulkan_radeon.so)
+            is32=1
+            ;;
+    esac
+fi
+if [ "$is32" = 1 ]; then
+    pkg="${{FAKE_RPM_PKG_32:-mesa-vulkan-drivers-git-freeworld}}"
+    arch="${{FAKE_RPM_ARCH_32:-i686}}"
+else
+    pkg="${{FAKE_RPM_PKG_64:-mesa-vulkan-drivers-git-freeworld}}"
+    arch="${{FAKE_RPM_ARCH_64:-x86_64}}"
+fi
 printf '%s %s\\n' "$pkg" "$arch"
 """,
         )
@@ -159,7 +173,8 @@ printf '%s %s\\n' "$pkg" "$arch"
             f"""#!/bin/sh
 artifact=""
 for arg in "$@"; do artifact="$arg"; done
-case "$artifact" in
+base="${{artifact##*/}}"
+case "$base" in
     *i686*|*i386*|*32*)
         mkdir -p usr/lib
         cp "$FAKE_CANDIDATE_32" usr/lib/libvulkan_radeon.so
@@ -227,10 +242,21 @@ exit 1
 printf 'dpkg %s\\n' "$*" >> "{self.dpkg_log}"
 path=""
 for arg in "$@"; do path="$arg"; done
-case "$path" in
-    *lib32*|*i386*|*i686*) printf 'mesa-vulkan-drivers:i386: %s\\n' "$path" ;;
-    *) printf 'mesa-vulkan-drivers:amd64: %s\\n' "$path" ;;
-esac
+is32=0
+if [ -n "${{FAKE_DRIVER_32:-}}" ] && [ "$path" = "$FAKE_DRIVER_32" ]; then
+    is32=1
+else
+    case "$path" in
+        */lib32/libvulkan_radeon.so|*/i386-linux-gnu/libvulkan_radeon.so|*/i686-linux-gnu/libvulkan_radeon.so)
+            is32=1
+            ;;
+    esac
+fi
+if [ "$is32" = 1 ]; then
+    printf 'mesa-vulkan-drivers:i386: %s\\n' "$path"
+else
+    printf 'mesa-vulkan-drivers:amd64: %s\\n' "$path"
+fi
 """,
         )
         _write_executable(
@@ -279,8 +305,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 mkdir -p "$out"
-case "$artifact" in
-    *i386*)
+base="${artifact##*/}"
+case "$base" in
+    *i386*|*i686*)
         mkdir -p "$out/usr/lib/i386-linux-gnu"
         cp "$FAKE_CANDIDATE_32" "$out/usr/lib/i386-linux-gnu/libvulkan_radeon.so"
         ;;
@@ -300,10 +327,21 @@ sub="${{1:-}}"
 if [ "$sub" = "-Qoq" ]; then
     path=""
     for arg in "$@"; do path="$arg"; done
-    case "$path" in
-        *lib32*) printf 'lib32-vulkan-radeon\\n' ;;
-        *) printf 'vulkan-radeon\\n' ;;
-    esac
+    is32=0
+    if [ -n "${{FAKE_DRIVER_32:-}}" ] && [ "$path" = "$FAKE_DRIVER_32" ]; then
+        is32=1
+    else
+        case "$path" in
+            */lib32/libvulkan_radeon.so|*/i386-linux-gnu/libvulkan_radeon.so|*/i686-linux-gnu/libvulkan_radeon.so)
+                is32=1
+                ;;
+        esac
+    fi
+    if [ "$is32" = 1 ]; then
+        printf 'lib32-vulkan-radeon\\n'
+    else
+        printf 'vulkan-radeon\\n'
+    fi
     exit 0
 fi
 if [ "$sub" = "-Si" ]; then
@@ -342,7 +380,8 @@ for arg in "$@"; do
     if [ "$prev" = "-C" ]; then out="$arg"; fi
     prev="$arg"
 done
-case "$artifact" in
+base="${artifact##*/}"
+case "$base" in
     *lib32*)
         mkdir -p "$out/usr/lib32"
         cp "$FAKE_CANDIDATE_32" "$out/usr/lib32/libvulkan_radeon.so"
@@ -667,6 +706,36 @@ exit 0
         )
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
         self.assertIn("upstream-fixed", check.stdout)
+
+    def test_provisioning_is_independent_of_temp_root_containing_32_and_i686(self):
+        for manager in ("dnf", "apt", "pacman"):
+            with self.subTest(manager=manager):
+                self._create_harness(tempfile.TemporaryDirectory(
+                    prefix=f"tm2119_audit_32_i686_{manager}_"
+                ))
+                self.assertIn("32", str(self.root))
+                self.assertIn("i686", str(self.root))
+                if manager == "dnf":
+                    self.default_repoquery()
+                env = self.base_env(manager)
+                if manager == "dnf":
+                    env["FAKE_FIXED_FIXTURE"] = str(FIXTURE_27)
+                result = self.run_provision(env)
+                combined = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, combined)
+                self.assertEqual(
+                    self.driver64.read_text(), self.candidate64.read_text()
+                )
+                self.assertEqual(
+                    self.driver32.read_text(), self.candidate32.read_text()
+                )
+                manifest = self.manifest.read_text()
+                self.assertIn(
+                    f"{self.driver64}\t{_sha256(self.candidate64)}", manifest
+                )
+                self.assertIn(
+                    f"{self.driver32}\t{_sha256(self.candidate32)}", manifest
+                )
 
 
 if __name__ == "__main__":

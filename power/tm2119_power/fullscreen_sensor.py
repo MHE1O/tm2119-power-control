@@ -20,6 +20,8 @@ EXTENSION_INTERFACE = "org.tm2119.PowerProfile"
 EXTENSION_METHOD = "GetFocusedWindowState"
 DEFAULT_TIMEOUT = 0.8
 DEFAULT_COMMAND_TIMEOUT = 0.35
+EXTENSION_BUDGET_FRACTION = 0.5
+EXTENSION_BUDGET_CAP = 0.4
 
 _EXT_REPLY_RE = re.compile(
     r"^\(\s*(true|false)\s*,\s*(?:uint32\s+)?(\d+)\s*,\s*(['\"])(.*?)\3\s*\)$",
@@ -291,7 +293,9 @@ class X11EwmhSensor:
         return run_as_desktop(command, session=session, timeout=timeout, env_extra=env)
 
     def _call(self, command, remaining, session, env):
-        budget = max(0.05, min(self.command_timeout, remaining))
+        if remaining <= 0:
+            raise SensorUnavailable(f"{command[0]} timed out")
+        budget = min(self.command_timeout, remaining)
         try:
             result = self._run(command, budget, session, env)
         except subprocess.TimeoutExpired as error:
@@ -362,14 +366,22 @@ class FullscreenSensor:
     def read(self, timeout: float | None = None) -> FocusedWindowState:
         budget = self.timeout if timeout is None else float(timeout)
         deadline = time.monotonic() + budget
+        # Reserve time for the X11 fallback: a hanging extension must not consume
+        # the entire caller budget before wmctrl/xprop get a chance to answer.
+        extension_budget = max(
+            0.0, min(budget * EXTENSION_BUDGET_FRACTION, EXTENSION_BUDGET_CAP)
+        )
         errors: list[str] = []
         for name, source in (("extension", self.extension), ("x11", self.x11)):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 errors.append(f"{name}: timed out")
                 break
+            source_timeout = (
+                min(remaining, extension_budget) if name == "extension" else remaining
+            )
             try:
-                state = source.read(timeout=remaining)
+                state = source.read(timeout=source_timeout)
             except SensorUnavailable as error:
                 errors.append(f"{name}: {error}")
                 continue

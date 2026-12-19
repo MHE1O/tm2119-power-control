@@ -140,6 +140,20 @@ class DetectionTests(unittest.TestCase):
         self.assertFalse(result.active)
         self.assertEqual(result.game_scopes, ())
 
+    def test_helper_only_lutris_scope_with_steam_markers_is_not_a_game(self):
+        self.fixture.process(
+            315,
+            "lutris-wrapper",
+            ["/usr/bin/lutris-wrapper", "SteamLaunch", "AppId=730"],
+            {"SteamAppId": "730"},
+        )
+        self.fixture.scope("app-gnome-lutris-7.scope", [315])
+        result = self.detect()
+        self.assertFalse(result.active)
+        self.assertEqual(result.game_scopes, ())
+        self.assertEqual(result.app_ids, ())
+        self.assertEqual(result.scopes, ())
+
     def test_protonfixes_and_dsh_helpers_are_not_games(self):
         self.fixture.process(301, "protonfixes", ["python3", "/home/u/.local/share/protonfixes/run.py"])
         self.fixture.scope("app-gnome-dsh-1.scope", [301])
