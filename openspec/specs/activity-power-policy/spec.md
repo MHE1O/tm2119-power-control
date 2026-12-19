@@ -73,45 +73,6 @@ When `remember-user-profile` is enabled the daemon SHALL persist a manual select
 - **WHEN** an AC game holds `performance` while the base profile is `balanced` and the user selects `performance` in Quick Settings
 - **THEN** PPD treats the request as a no-op and the stored base remains `balanced`
 
-### Requirement: Steam game activity on AC only
-
-While a native or Flatpak Steam game is active on AC, the daemon SHALL hold `performance` through PPD so it overrides the base profile. On battery the daemon SHALL NOT force a profile change for a game and SHALL preserve the current base or manual profile. The daemon SHALL ignore Steam client, Steam helper, and Proton system-helper processes and SHALL keep an AC hold through a short process-handoff grace period.
-
-#### Scenario: Game starts on AC with performance
-
-- **WHEN** a Steam game starts on AC and no higher-precedence override is active
-- **THEN** the daemon makes `performance` the effective PPD profile, applies it to hardware/OSD, and inhibits idle/screensaver
-
-#### Scenario: Game starts on battery without changing the profile
-
-- **WHEN** a Steam game starts while on battery with `power-saver` or a manual `balanced` profile active
-- **THEN** the daemon leaves that profile in effect
-
-#### Scenario: Unplugging during a game returns to battery base
-
-- **WHEN** a game is running on AC with the performance hold and AC is disconnected
-- **THEN** the daemon releases the AC game hold and applies the battery base or manual profile
-
-#### Scenario: Plugging AC during a game raises performance
-
-- **WHEN** a game is already running on battery and AC is connected
-- **THEN** the daemon applies the AC game performance hold
-
-#### Scenario: Game exit returns to base profile
-
-- **WHEN** the last process of a game exits and the grace period expires on AC
-- **THEN** the daemon restores the current AC base profile
-
-#### Scenario: Steam client alone is not a game
-
-- **WHEN** Steam, `steamwebhelper`, and Proton system-helper processes are running with no game active
-- **THEN** the daemon does not hold `performance`
-
-#### Scenario: Brief process handoff does not flicker profiles
-
-- **WHEN** one game process exits and a replacement game process appears within the grace period
-- **THEN** the AC performance hold remains active without a return to the base profile
-
 ### Requirement: Low-battery power-saver override
 
 When automatic policy is enabled, the low-battery rule is enabled, on battery, and the battery percentage is at or below the configured threshold (default 20%), the daemon SHALL override to `power-saver`. The rule SHALL be configurable (enabled and threshold). The override SHALL clear only when AC is connected and SHALL re-arm if the laptop is later unplugged at or below the threshold. GNOME Settings Daemon's low-battery profile automation SHALL be disabled while this service is installed.
@@ -138,11 +99,11 @@ When automatic policy is enabled, the low-battery rule is enabled, on battery, a
 
 ### Requirement: Low-battery interaction with games
 
-At or below the low-battery threshold during an active game on battery, the daemon SHALL leave the running profile unchanged and SHOW a single OSD warning through the extension's `ShowWarning(title, body)` method. After the game exits it SHALL apply `power-saver` if still at or below the threshold unless the user manually selected another profile during that discharge. The warn-then-apply game behavior is fixed and SHALL NOT be user-configurable.
+At or below the low-battery threshold during an active Optimizulina game on battery, the daemon SHALL leave the running profile unchanged and SHOW a single OSD warning through the extension's `ShowWarning(title, body)` method. After the game exits it SHALL apply `power-saver` if still at or below the threshold unless the user manually selected another profile during that discharge. The warn-then-apply game behavior is fixed and SHALL NOT be user-configurable.
 
 #### Scenario: Low battery during a game warns only
 
-- **WHEN** a game is active on battery and the battery reaches the configured threshold
+- **WHEN** an Optimizulina game is active on battery and the battery reaches the configured threshold
 - **THEN** the daemon leaves the game/base profile unchanged and shows a single OSD warning via `ShowWarning`
 
 #### Scenario: Power-saver applies after game exit
@@ -185,11 +146,11 @@ When PPD's effective `ActiveProfile` changes because of a hold owned by another 
 
 ### Requirement: Game idle inhibition
 
-While a Steam game is active, the daemon SHALL inhibit both desktop idle and screensaver actions for the active Steam desktop user and SHALL release the inhibition when activity ends or the daemon stops. If inhibition interfaces are unavailable, the daemon SHALL log a warning and continue profile switching.
+While an Optimizulina game is active, the daemon SHALL inhibit both desktop idle and screensaver actions for the active desktop user and SHALL release the inhibition when activity ends or the daemon stops. If inhibition interfaces are unavailable, the daemon SHALL log a warning and continue profile switching.
 
 #### Scenario: Game start inhibits idle and screensaver
 
-- **WHEN** a Steam game becomes active for a logged-in desktop user
+- **WHEN** an Optimizulina game becomes active for a logged-in desktop user
 - **THEN** the daemon acquires both idle and screensaver inhibitions for that user
 
 #### Scenario: Game exit releases inhibitions
@@ -204,7 +165,7 @@ While a Steam game is active, the daemon SHALL inhibit both desktop idle and scr
 
 ### Requirement: Event-driven profile and power-source synchronization
 
-The daemon SHALL react to PPD and UPower changes through D-Bus signals without spawning a helper process or calling ACPI on every idle poll, and SHALL keep only the EC STNM polling required for EC-only changes. Unchanged state SHALL NOT cause repeated profile application or OSD announcements.
+The daemon SHALL react to PPD and UPower changes through D-Bus signals without spawning a helper or calling ACPI on every idle poll, and SHALL keep only the EC STNM polling needed for EC-only changes. Bounded fullscreen-sensor polling is permitted only while an Optimizulina game is active, regardless of the scaling switch, and stops when the game ends or automatic policy is disabled; sensor calls SHALL time out quickly. Unchanged state SHALL NOT reapply profiles or announce twice.
 
 #### Scenario: Idle daemon does not spawn polling helpers
 
@@ -220,6 +181,16 @@ The daemon SHALL react to PPD and UPower changes through D-Bus signals without s
 
 - **WHEN** the firmware STNM changes without a handled hotkey event
 - **THEN** the daemon detects the change through its polling path, treats it as a manual selection for the current power state, sets GNOME to the matching profile, applies it, and shows its OSD once
+
+#### Scenario: Active-game fullscreen polling is bounded
+
+- **WHEN** an Optimizulina game is active, with the scaling switch either enabled or disabled
+- **THEN** the daemon may poll the fullscreen sensor at a bounded interval and stops polling when the game ends or automatic policy is disabled
+
+#### Scenario: A hung sensor does not block policy switching
+
+- **WHEN** the fullscreen sensor or desktop helper does not answer during a poll
+- **THEN** the call times out within a short bound, the daemon logs the failure, and power-source/profile handling continues without waiting for the stuck call
 
 ### Requirement: Performance-apps override
 
@@ -281,12 +252,12 @@ When automatic policy is enabled, the daemon SHALL manage the configured battery
 
 ### Requirement: Side-effect restoration on stop and uninstall
 
-The daemon SHALL install signal handlers that restore managed side effects on service stop; uninstall SHALL restore side effects directly from saved runtime state even when the service is already stopped. `amdgpu_dpm` SHALL be restored to its recorded prior state whenever automatic policy or the action toggle is disabled and reasserted when enabled.
+The daemon SHALL install signal handlers that restore managed side effects on service stop; uninstall SHALL restore side effects directly from saved runtime state even when the service is already stopped. `amdgpu_dpm` SHALL be restored to its recorded prior state whenever automatic policy or the action toggle is disabled and reasserted when enabled, and fullscreen fractional scaling SHALL be restored from saved state on stop and uninstall.
 
 #### Scenario: Service stop restores managed side effects
 
-- **WHEN** the service receives a stop signal while battery side effects are active
-- **THEN** refresh, brightness, USB power-control states, the xray override, `amdgpu_dpm` state, holds, and inhibitions are restored or released
+- **WHEN** the service receives a stop signal while battery or fullscreen scaling side effects are active
+- **THEN** refresh, brightness, USB power-control states, the xray override, `amdgpu_dpm` state, fullscreen scaling state, holds, and inhibitions are restored or released
 
 #### Scenario: amdgpu_dpm follows policy and master toggles
 
@@ -323,7 +294,7 @@ The `xiaomi-power-osd@mhe10` extension SHALL provide a settings UI exposing all 
 
 ### Requirement: Exposed policy settings
 
-The settings UI SHALL expose the master automatic-policy toggle, AC/battery defaults, `remember-user-profile`, performance-apps list, low-battery enable/threshold/manual rule, refresh 60 Hz, brightness cap, USB autosuspend whitelist, xray timer, idle inhibition, and the `amdgpu_dpm` action toggle.
+The settings UI SHALL expose the master automatic-policy toggle, AC/battery defaults, `remember-user-profile`, performance-apps list, low-battery enable/threshold/manual rule, refresh 60 Hz, brightness cap, USB autosuspend whitelist, xray timer, idle inhibition, the `amdgpu_dpm` action toggle, and the `game_disable_fractional_scaling` fullscreen fractional-scaling switch (default off).
 
 #### Scenario: Policy settings are exposed
 
@@ -346,12 +317,12 @@ The extension SHALL expose a `ShowWarning(title, body)` D-Bus method alongside t
 
 ### Requirement: Status and user-interface continuity
 
-`tm2119-power-profile status` SHALL report the existing GNOME, EC, DPTC, and EPP state plus power source, base profile, active policy source, low-battery/activity state, and managed side-effect state. Fn+K, Quick Settings, CLI, and OSD behavior SHALL remain compatible, and automatic profile transitions SHALL be announced once without duplicate OSD messages.
+`tm2119-power-profile status` SHALL report the existing GNOME, EC, DPTC, and EPP state plus power source, base profile, active policy source, low-battery/activity state, Optimizulina active/fullscreen and game-scope/app-ID state, fullscreen fractional-scaling state, and managed side-effect state. Fn+K, Quick Settings, CLI, and OSD behavior SHALL remain compatible, and automatic profile transitions SHALL be announced once without duplicate OSD messages.
 
 #### Scenario: Status shows policy and side-effect state
 
 - **WHEN** the user runs `tm2119-power-profile status`
-- **THEN** the output includes the GNOME profile, EC STNM, DPTC, CPU EPP, power source, base profile, active policy source, game/performance-app activity, low-battery state, and refresh/brightness/USB/xray/`amdgpu_dpm` state
+- **THEN** the output includes the GNOME profile, EC STNM, DPTC, CPU EPP, power source, base profile, active policy source, Optimizulina active/fullscreen and game state, performance-app activity, low-battery state, fullscreen fractional-scaling state, and refresh/brightness/USB/xray/`amdgpu_dpm` state
 
 #### Scenario: Automatic transition announces once
 
@@ -425,12 +396,12 @@ When the daemon could not read the EC STNM during startup and a later poll succe
 
 ### Requirement: Display refresh parsing is scoped to the built-in panel
 
-Display refresh management SHALL parse only the built-in monitor's mode data and the logical monitor containing that connector, so external monitors cannot alter the selected connector, mode, or layout.
+Display refresh management SHALL parse only the built-in monitor's mode data and the logical monitor containing that connector, and every `gdctl set` it emits SHALL re-include all other logical monitors and connectors unchanged, so external monitors cannot alter the selected connector, mode, scale, or layout.
 
 #### Scenario: External monitor is attached
 
 - **WHEN** `gdctl` output contains the built-in display plus an external monitor
-- **THEN** refresh management uses the built-in display's current mode, candidate modes, and logical-monitor layout only
+- **THEN** refresh management uses the built-in display's current mode, candidate modes, and logical-monitor layout only, and re-emits the external logical monitor unchanged
 
 ### Requirement: Side-effect failures remain pending until verified
 
@@ -473,3 +444,47 @@ When the preferences UI cannot load policy, user edits SHALL NOT appear silently
 
 - **WHEN** the preferences UI loads an empty list setting successfully
 - **THEN** the entry is empty and its guidance text appears as descriptive text, not as an editable value
+
+### Requirement: Optimizulina game activity on AC only
+
+While an Optimizulina game is active on AC, the daemon SHALL hold `performance` through PPD so it overrides the base profile. On battery the daemon SHALL NOT force a profile change for a game and SHALL preserve the current base or manual profile. The daemon SHALL ignore Steam client, Steam helper, Proton and ProtonFixes helper, launcher helper, DSH, and other non-game scopes and SHALL keep an AC hold through the existing grace period.
+
+#### Scenario: Game starts on AC with performance
+
+- **WHEN** an Optimizulina game starts on AC and no higher-precedence override is active
+- **THEN** the daemon makes `performance` the effective PPD profile, applies it to hardware/OSD, and inhibits idle/screensaver
+
+#### Scenario: Game starts on battery without changing the profile
+
+- **WHEN** an Optimizulina game starts while on battery with `power-saver` or a manual `balanced` profile active
+- **THEN** the daemon leaves that profile in effect
+
+#### Scenario: Unplugging during a game returns to battery base
+
+- **WHEN** a game is running on AC with the performance hold and AC is disconnected
+- **THEN** the daemon releases the AC game hold and applies the battery base or manual profile
+
+#### Scenario: Plugging AC during a game raises performance
+
+- **WHEN** a game is already running on battery and AC is connected
+- **THEN** the daemon applies the AC game performance hold
+
+#### Scenario: Game exit returns to base profile
+
+- **WHEN** the last process of a game exits and the grace period expires on AC
+- **THEN** the daemon restores the current AC base profile
+
+#### Scenario: Steam client alone is not a game
+
+- **WHEN** Steam, `steamwebhelper`, Proton or ProtonFixes helpers, launcher helpers, and DSH subprocesses are running with no game active
+- **THEN** the daemon does not hold `performance`
+
+#### Scenario: Brief process handoff does not flicker profiles
+
+- **WHEN** one game process exits and a replacement game process appears within the grace period
+- **THEN** the AC performance hold remains active without a return to the base profile
+
+#### Scenario: Launcher or Wine game holds performance on AC
+
+- **WHEN** a Lutris, Heroic, Bottles, Gamescope, or Wine/Proton game becomes active on AC and no higher-precedence override is active
+- **THEN** the daemon holds `performance` and inhibits idle/screensaver

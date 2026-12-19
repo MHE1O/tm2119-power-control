@@ -34,16 +34,17 @@ A scope in the user app slice is an Optimizulina game when any of these hold:
 
 1. **Launcher/Steam game scope glob:** the scope name matches the shared launcher
    globs — Steam per-game scopes (`app-steam-app*-*.scope`, `app-steam-[0-9]*-*.scope`),
-   native Steam client scopes (`app-gnome-steam-*.scope`) while a marked game runs,
    Lutris (`app-gnome-lutris-*.scope`, `app-lutris-*.scope`), Heroic
    (`app-gnome-heroic-*.scope`, `app-heroic-*.scope`), Bottles
    (`app-gnome-bottles-*.scope`, `app-bottles-*.scope`), and Gamescope
-   (`app-gnome-gamescope-*.scope`, `app-gamescope-*.scope`).
+   (`app-gnome-gamescope-*.scope`, `app-gamescope-*.scope`). Native Steam client
+   scopes (`app-gnome-steam-*.scope`) are deliberately **not** globs.
 2. **Steam marker/fallback process:** a non-helper process in the scope carries a
    positive `SteamAppId`/`SteamGameId` environment marker or a `SteamLaunch AppId=`
-   command-line marker. This includes native Steam client scopes and Flatpak Steam
-   scopes (`app-flatpak-com.valvesoftware.Steam-*.scope`) while a marked game runs;
-   a Flatpak or native Steam client scope without a marked game is not a game.
+   command-line marker. This is how native Steam client scopes and Flatpak Steam
+   scopes (`app-flatpak-com.valvesoftware.Steam-*.scope`) become games while a
+   marked game runs; a Flatpak or native Steam client scope without a marked game
+   is not a game.
 3. **Wine/Proton game process:** an app-slice scope contains a Wine/Proton game
    process (`wine*`, e.g. `wine64-preloader`, or a non-helper `proton*` process) and
    `DETECT_WINE_PROTON` is enabled.
@@ -68,7 +69,11 @@ state do not flicker. Inhibition UIDs come from every detected game scope's
 ### Shared detection settings and reload
 
 Both services read these keys from `/etc/dmem-priority.conf` and reload when the
-file mtime/size changes, so they cannot silently diverge:
+file mtime/size changes, so they cannot silently diverge. `dmem-priority` scans its
+configured desktop-user app slice (`user-1000` / `user@1000.service` on this
+single-user laptop), while the power daemon can discover any `user-*/user@*/app.slice`;
+the rules are shared, but dmem's protection scope remains the single configured
+desktop user's slice.
 
 ```ini
 EXTRA_GAME_GLOBS="app-gnome-my-game-*.scope app-gnome-another-*.scope"

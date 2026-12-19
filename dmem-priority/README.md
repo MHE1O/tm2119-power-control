@@ -28,11 +28,13 @@ startup.
 | `install.sh` | not installed | optional, separate installer |
 | `uninstall.sh` | not installed | optional, separate uninstaller |
 
-The daemon adds `/usr/local/lib/dmem-priority` to `sys.path` (explicit path load)
-and uses the shared detector copy for game detection, helper exclusions, and
-PID/scope rules. That copy is independent of `/usr/local/lib/tm2119-power`: root
-power-control uninstall cannot break dmem, and dmem needs no runtime dependency on
-the power package.
+The daemon loads `/usr/local/lib/dmem-priority/optimizulina.py` explicitly by file
+path (no `sys.path`/package import) and uses the shared detector copy for game
+detection, helper exclusions, and PID/scope rules. That copy is independent of
+`/usr/local/lib/tm2119-power`: root power-control uninstall cannot break dmem, and
+dmem needs no runtime dependency on the power package. dmem scans the configured
+desktop-user app slice (user-1000 on this laptop; power discovery can cover other
+user slices, but the shared rules are identical).
 
 ## Ownership boundary
 

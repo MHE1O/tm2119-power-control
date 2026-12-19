@@ -163,9 +163,12 @@ the same game set:
 - Steam client/helper, Proton and ProtonFixes, `wineserver`, launcher-helper, and DSH
   scopes are never games or protected; this fixes the known ProtonFixes false
   positive on a Steam/DSH scope.
-- Scopes leaving the game set have their `dmem.min`/`dmem.low` region protection reset
-  to 0; startup reconciles stale non-zero game protection for the configured VRAM
-  region in app-slice scopes that are not in the current game set and logs it.
+- Any app-slice scope under the configured desktop-user slice that is not in the
+  current game set has non-zero `dmem.min`/`dmem.low` protection for this VRAM region
+  reset to 0 every reconcile, including stale protection left by a previous run;
+  the clear is logged. This enforces "only Optimizulina game scopes are protected".
+  dmem targets user-1000's app slice; the power daemon can discover other user
+  slices with the same rules, but protection remains single-desktop-user.
 - `EXTRA_GAME_GLOBS` and `DETECT_WINE_PROTON` are shared with the power daemon and
   reload when `/etc/dmem-priority.conf` changes (`PROTECT_MIB` stays dmem-only).
   See [`../architecture/optimizulina.md`](../architecture/optimizulina.md) for the
