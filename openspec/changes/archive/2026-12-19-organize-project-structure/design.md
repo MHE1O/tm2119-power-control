@@ -35,8 +35,8 @@ See `proposal.md` for motivation. The following constraints and facts shape the 
 ### D1. Documentation split and content mapping
 
 `README.md` becomes a landing page: what the project is, component table, quick install/usage/uninstall, model warning, and a docs index. Deep content moves to `docs/`:
- 
- The active `optimizulina-fullscreen-scaling` change adds `docs/architecture/optimizulina.md` and links it from the landing index after this layout lands; this change leaves the docs tree and link test ready for that addition and does not create the file itself.
+
+The active `optimizulina-fullscreen-scaling` change adds `docs/architecture/optimizulina.md` and links it from the landing index after this layout lands; this change leaves the docs tree and link test ready for that addition and does not create the file itself.
 
 ```text
 docs/
