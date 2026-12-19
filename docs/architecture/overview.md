@@ -134,8 +134,10 @@ PPD synchronization mechanics.
    extension when the visible state changes.
 4. While an Optimizulina game is active and automatic policy is on, an isolated
    bounded poll (0.5–1 s target, ≤ 1 s timeout, no overlap) reads the fullscreen
-   sensor; unchanged sensor state does not spawn display writes, and sensor loss
-   restores any applied scale. Idle paths spawn no polling helper.
+   sensor; with the scaling switch enabled, a bounded layout re-check (default 2 s)
+   re-evaluates display scaling while the game remains fullscreen. Unchanged state
+   does not spawn display writes, and sensor loss restores any applied scale. Idle
+   paths spawn no polling helper.
 5. On `SIGTERM`/`SIGINT`, it releases own PPD holds and inhibitions and restores
    managed side effects (including fullscreen scaling) before exit. If D-Bus/GLib or a
    listener is unavailable, it logs the failure and falls back to a low-frequency poll
@@ -162,7 +164,7 @@ system D-Bus API; it never writes root-owned files directly.
 | Capability spec | Covers | Primary implementation/files |
 | --- | --- | --- |
 | `openspec/specs/activity-power-policy/spec.md` | Power-source selection, manual precedence/persistence, game and performance-app activity, low-battery rules, PPD holds, inhibition, managed side effects, settings UI, status, event sync | `policy.py`, `daemon.py`, `daemon_runtime.py`, `activity.py`, `inhibit.py`, `side_effects.py`, `adapters.py`, `dbus_api.py`, `config.py`, extension |
-| `optimizulina` capability (active change `optimizulina-fullscreen-scaling`; main spec lands on archive) | Unified game set/state, fullscreen sensor, scaling control, shared dmem detection | `optimizulina.py`, `activity.py`, `fullscreen_sensor.py`, `display_layout.py`, `display_scaling.py`, `daemon.py`, `dmem-priority/`, extension |
+| `openspec/specs/optimizulina/spec.md` | Unified game set/state, fullscreen sensor, scaling control, shared dmem detection | `optimizulina.py`, `activity.py`, `fullscreen_sensor.py`, `display_layout.py`, `display_scaling.py`, `daemon.py`, `dmem-priority/`, extension |
 | `openspec/specs/power-policy-installation/spec.md` | Install/migration/uninstall, conflict restoration, extension bridge, ACPI/DKMS provisioning, fixed-RADV provisioning and retirement | `install.sh`, `uninstall.sh`, `scripts/common.sh`, `scripts/provision-fixed-radv.sh`, `migration.py`, `systemd/` |
 | `openspec/specs/power-profile-sync/spec.md` | Fn+K/EC STNM synchronization and OSD behavior | `system.py`, `cli.py`, `acpi_events.py`, `daemon.py` |
 | `openspec/specs/radv-cu-fix/spec.md` | `tm2119-cu-fix` check/fix/restore, per-path hash verification, legacy retirement | `scripts/tm2119-cu-fix.sh`, `scripts/provision-fixed-radv.sh` |

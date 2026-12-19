@@ -169,6 +169,13 @@ The daemon tracks whether a focused fullscreen Optimizulina game is running:
   switch), with a short ≤ 1 s timeout and no overlapping calls. It does not run while
   idle, stops when the game ends or automatic policy is disabled, and a hung sensor
   does not block profile switching.
+- **Display-layout re-check:** while a focused fullscreen game is active with
+  automatic policy and `game_disable_fractional_scaling` enabled, the daemon
+  re-checks the display layout at a bounded interval (default 2 s) and re-evaluates
+  scaling. If you unplug an external monitor while the game stays fullscreen, scale
+  `1` is applied without waiting for an unrelated power, profile, or activity event;
+  unchanged state does not re-apply the profile or OSD or rewrite the display
+  configuration, and no re-check runs while idle.
 - **Automatic state:** `optimizulina.fullscreen` reports a focused fullscreen game on
   any monitor; windowed/unfocused games report `active` without `fullscreen`.
 - **`game_disable_fractional_scaling` (default off, AC and battery):** when enabled
@@ -180,10 +187,13 @@ The daemon tracks whether a focused fullscreen Optimizulina game is running:
   automatic policy is disabled, or the service stops/uninstalls; startup reconciles
   stale saved scaling. Multi-monitor layouts and integer scales are left unchanged.
 - **Manual changes and failures:** if you change the scale manually during a game the
-  daemon does not revert it; it clears saved scaling state and leaves that fullscreen
-  session alone. A failed `gdctl` command records a pending error and retries without
-  blocking profile switching. 60 Hz refresh and scaling coordinate through a shared
-  layout writer so both effects are restored together.
+  daemon does not revert it; it latches the manual override for that fullscreen session
+  (persisting an overridden record when possible) and leaves the session alone. If
+  runtime-state persistence fails, the latch stays in memory with a pending error and
+  is retried, so the manual scale is still not overwritten. A failed `gdctl` command
+  records a pending error and retries without blocking profile switching. 60 Hz refresh
+  and scaling coordinate through a shared layout writer so both effects are restored
+  together.
 - **Native-scaling trial:** the experimental `xwayland-native-scaling` procedure and
   rollback are in [`troubleshooting.md`](troubleshooting.md#fullscreen-scaling-and-native-scaling-trial);
   the toggle remains the supported fallback. Architecture and classification are in

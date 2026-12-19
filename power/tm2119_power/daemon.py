@@ -149,6 +149,7 @@ class PowerDaemonCore:
         fullscreen_sensor=None,
         sensor_poll_interval=0.75,
         sensor_timeout=0.8,
+        layout_recheck_interval=2.0,
         proc_root="/proc",
         scope_resolver=None,
     ):
@@ -199,6 +200,7 @@ class PowerDaemonCore:
         self.fullscreen_sensor = fullscreen_sensor
         self.sensor_poll_interval = float(sensor_poll_interval)
         self.sensor_timeout = float(sensor_timeout)
+        self.layout_recheck_interval = float(layout_recheck_interval)
         self.proc_root = proc_root
         self.scope_resolver = scope_resolver
         self._optimizulina_fullscreen = False
@@ -208,6 +210,7 @@ class PowerDaemonCore:
         self._sensor_async = False
         self._last_sensor_poll = None
         self._last_sensor_error_log = None
+        self._layout_recheck_due = None
         self._sync_config_components()
 
     # ------------------------------------------------------------------
@@ -335,6 +338,7 @@ class PowerDaemonCore:
         self._sensor_last_state = None
         self._sensor_available = False
         self._sensor_future = None
+        self._layout_recheck_due = None
         try:
             self.side_effects.restore_all()
         except Exception as error:  # noqa: BLE001
@@ -1035,6 +1039,8 @@ class PowerDaemonCore:
             except Exception as error:  # noqa: BLE001
                 self.log.warning("Side-effect reconcile failed: %s", error)
 
+        self._sync_layout_recheck_schedule()
+
         if self.ppd_available and ppd_error is None and self.ppd_synced:
             self._prev_active_profile = self.ppd.active_profile
             self._prev_own_hold = self.ppd.own_hold_present()
@@ -1165,6 +1171,48 @@ class PowerDaemonCore:
         synchronous: bool | None = None,
     ) -> bool:
         """Poll the fullscreen sensor while a game is active."""
+        changed = self._poll_fullscreen_sensor(
+            force=force, synchronous=synchronous
+        )
+        self._maybe_recheck_layout()
+        return changed
+
+    def _layout_recheck_active(self) -> bool:
+        return bool(
+            not self._stopped
+            and self.config.automatic_policy
+            and self.engine.game_active
+            and self._optimizulina_fullscreen
+            and self.config.game_disable_fractional_scaling
+        )
+
+    def _sync_layout_recheck_schedule(self, now=None) -> None:
+        if not self._layout_recheck_active():
+            self._layout_recheck_due = None
+            return
+        current = self.clock() if now is None else now
+        self._layout_recheck_due = current + self.layout_recheck_interval
+
+    def _maybe_recheck_layout(self, now=None) -> bool:
+        current = self.clock() if now is None else now
+        if not self._layout_recheck_active():
+            self._layout_recheck_due = None
+            return False
+        due = self._layout_recheck_due
+        if due is None:
+            self._layout_recheck_due = current + self.layout_recheck_interval
+            return False
+        if current < due:
+            return False
+        self.reconcile(reason="fullscreen-layout-recheck")
+        return True
+
+    def _poll_fullscreen_sensor(
+        self,
+        *,
+        force: bool = False,
+        synchronous: bool | None = None,
+    ) -> bool:
         now = self.clock()
         active = bool(
             not self._stopped
