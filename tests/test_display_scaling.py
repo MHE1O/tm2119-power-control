@@ -15,6 +15,7 @@ from tm2119_power.display_layout import (
     DisplayLayout,
     LogicalMonitorInfo,
     build_gdctl_layout_args,
+    combine_display_layouts,
     parse_display_layout,
 )
 from tm2119_power.display_scaling import (
@@ -37,6 +38,8 @@ SINGLE_LAYOUT = DisplayLayout(
             display_name="Built-in display",
             current_mode="2880x1800@90.001",
             modes=("2880x1800@90.001", "2880x1800@60.001"),
+            color_mode="bt2100",
+            rgb_range="auto",
         ),
     ),
     logical_monitors=(
@@ -54,11 +57,15 @@ MULTI_LAYOUT = DisplayLayout(
             display_name="Dell Inc. DELL U2720Q",
             current_mode="3840x2160@60.000",
             modes=("3840x2160@60.000", "2560x1440@60.000"),
+            color_mode="sdr-native",
+            rgb_range="limited",
         ),
         ConnectorInfo(
             name="eDP-1", builtin=True, display_name="Built-in display",
             current_mode="2880x1800@90.001",
             modes=("2880x1800@90.001", "2880x1800@60.001"),
+            color_mode="bt2100",
+            rgb_range="auto",
         ),
     ),
     logical_monitors=(
@@ -74,7 +81,12 @@ MULTI_LAYOUT = DisplayLayout(
 )
 
 
-def render_layout(layout: DisplayLayout, *, include_modes: bool = True) -> str:
+def render_layout(
+    layout: DisplayLayout,
+    *,
+    include_modes: bool = True,
+    include_properties: bool = True,
+) -> str:
     lines = ["Monitors:"]
     for connector in layout.connectors:
         suffix = f" ({connector.display_name})" if connector.display_name else ""
@@ -84,6 +96,16 @@ def render_layout(layout: DisplayLayout, *, include_modes: bool = True) -> str:
         if include_modes:
             lines.append(f"Modes ({len(connector.modes)})")
             lines.extend(connector.modes)
+        if include_properties:
+            properties = []
+            if connector.color_mode is not None:
+                properties.append(("color-mode", connector.color_mode))
+            if connector.rgb_range is not None:
+                properties.append(("rgb-range", connector.rgb_range))
+            if properties:
+                lines.append(f"Properties: ({len(properties)})")
+                for key, value in properties:
+                    lines.append(f"{key} ⇒  {value}")
     lines.append("")
     lines.append("Logical monitors:")
     for logical in layout.logical_monitors:
@@ -136,9 +158,14 @@ class StatefulGdctl:
             if self.fail_show:
                 raise DesktopUnavailable("show failed")
             modes = "--modes" in args
+            properties = "-p" in args
             return SimpleNamespace(
                 returncode=0,
-                stdout=render_layout(self.layout(), include_modes=modes),
+                stdout=render_layout(
+                    self.layout(),
+                    include_modes=modes,
+                    include_properties=properties,
+                ),
                 stderr="",
             )
         if args and args[0] == "set":
@@ -164,10 +191,27 @@ class StatefulGdctl:
                 index += 1
                 connector = args[index]
                 logical["connectors"].append(connector)
+                # Real gdctl resets unspecified per-monitor properties to
+                # defaults; the builder must emit them to preserve HDR.
+                self.connectors[connector] = replace(
+                    self.connectors[connector],
+                    color_mode="default",
+                    rgb_range="auto",
+                )
             elif token == "--mode":
                 index += 1
                 self.connectors[connector] = replace(
                     self.connectors[connector], current_mode=args[index]
+                )
+            elif token == "--color-mode":
+                index += 1
+                self.connectors[connector] = replace(
+                    self.connectors[connector], color_mode=args[index]
+                )
+            elif token == "--rgb-range":
+                index += 1
+                self.connectors[connector] = replace(
+                    self.connectors[connector], rgb_range=args[index]
                 )
             elif token == "--scale":
                 index += 1
@@ -191,6 +235,12 @@ class StatefulGdctl:
     def current_mode(self, connector="eDP-1"):
         return self.connectors[connector].current_mode
 
+    def current_color_mode(self, connector="eDP-1"):
+        return self.connectors[connector].color_mode
+
+    def current_rgb_range(self, connector="eDP-1"):
+        return self.connectors[connector].rgb_range
+
     def current_scale(self, connector="eDP-1"):
         for logical in self.logicals:
             if connector in logical["connectors"]:
@@ -202,6 +252,11 @@ class LayoutHelperTests(unittest.TestCase):
     def test_multi_monitor_layout_parse_and_complete_emit(self):
         layout = parse_display_layout(render_layout(MULTI_LAYOUT))
         self.assertEqual([c.name for c in layout.connectors], ["HDMI-1", "eDP-1"])
+        parsed_connectors = {c.name: c for c in layout.connectors}
+        self.assertEqual(parsed_connectors["HDMI-1"].color_mode, "sdr-native")
+        self.assertEqual(parsed_connectors["HDMI-1"].rgb_range, "limited")
+        self.assertEqual(parsed_connectors["eDP-1"].color_mode, "bt2100")
+        self.assertEqual(parsed_connectors["eDP-1"].rgb_range, "auto")
         self.assertEqual(len(layout.logical_monitors), 2)
         self.assertEqual(layout.builtin_connector.name, "eDP-1")
         self.assertFalse(layout.is_single_builtin)
@@ -218,8 +273,84 @@ class LayoutHelperTests(unittest.TestCase):
         edp_start = args.index("eDP-1")
         self.assertIn("1", args[edp_start:])
         self.assertIn("90", args[edp_start:])
-        self.assertEqual(args[args.index("HDMI-1") + 1:args.index("HDMI-1") + 5],
-                         ["--mode", "3840x2160@60.000", "--scale", "1.0"])
+        self.assertEqual(
+            args[hdmi_index + 1:hdmi_index + 7],
+            ["--mode", "3840x2160@60.000", "--color-mode", "sdr-native",
+             "--rgb-range", "limited"],
+        )
+        self.assertEqual(
+            args[edp_start + 1:edp_start + 7],
+            ["--mode", "2880x1800@90.001", "--color-mode", "bt2100",
+             "--rgb-range", "auto"],
+        )
+
+    def test_parser_reads_monitor_properties_and_combine_keeps_them(self):
+        show_text = """Monitors:
+└──Monitor eDP-1 (Built-in display)
+   ├──Current mode
+   │   └──2880x1800@90.001
+   │       └──Properties: (2)
+   │           ├──is-current ⇒  yes
+   │           └──is-preferred ⇒  yes
+   └──Properties: (7)
+       ├──is-builtin ⇒  yes
+       ├──color-mode ⇒  bt2100
+       ├──supported-color-modes ⇒  [default, sdr-native, bt2100]
+       └──rgb-range ⇒  auto
+
+Logical monitors:
+└──Logical monitor #1
+   ├──Position: (0, 0)
+   ├──Scale: 1.6666666269302368
+   ├──Transform: normal
+   ├──Primary: yes
+   └──Monitors: (1)
+       └──eDP-1 (Built-in display)
+"""
+        show_layout = parse_display_layout(show_text)
+        connector = show_layout.connector("eDP-1")
+        self.assertEqual(connector.color_mode, "bt2100")
+        self.assertEqual(connector.rgb_range, "auto")
+        self.assertEqual(connector.current_mode, "2880x1800@90.001")
+        modes_layout = parse_display_layout(render_layout(
+            SINGLE_LAYOUT, include_modes=True, include_properties=False
+        ))
+        combined = combine_display_layouts(show_layout, modes_layout)
+        combined_connector = combined.connector("eDP-1")
+        self.assertEqual(combined_connector.color_mode, "bt2100")
+        self.assertEqual(combined_connector.rgb_range, "auto")
+        self.assertIn("2880x1800@60.001", combined_connector.modes)
+
+    def test_parser_accepts_ascii_arrows_and_missing_properties(self):
+        ascii_props = """Monitors:
+Monitor eDP-1 (Built-in display)
+Current mode
+2880x1800@90.001
+Properties: (2)
+color-mode => bt2100
+rgb-range -> auto
+Logical monitors:
+Logical monitor #1
+Position: (0, 0)
+Scale: 1.6666666269302368
+Transform: normal
+Primary: yes
+Monitors: (1)
+eDP-1 (Built-in display)
+"""
+        layout = parse_display_layout(ascii_props)
+        connector = layout.connector("eDP-1")
+        self.assertEqual(connector.color_mode, "bt2100")
+        self.assertEqual(connector.rgb_range, "auto")
+        plain = parse_display_layout(render_layout(
+            SINGLE_LAYOUT, include_modes=False, include_properties=False
+        ))
+        plain_connector = plain.connector("eDP-1")
+        self.assertIsNone(plain_connector.color_mode)
+        self.assertIsNone(plain_connector.rgb_range)
+        args = build_gdctl_layout_args(plain, {"eDP-1": {"scale": "1"}})
+        self.assertNotIn("--color-mode", args)
+        self.assertNotIn("--rgb-range", args)
 
     def test_single_builtin_gate(self):
         self.assertTrue(SINGLE_LAYOUT.is_single_builtin)
@@ -265,8 +396,15 @@ class RefreshMultiMonitorTests(unittest.TestCase):
         self.assertIn("3840x2160@60.000", command[hdmi:edp])
         self.assertIn("2880x1800@60.001", command[edp:])
         self.assertIn("90", command[edp:])
+        self.assertEqual(command[command.index("--color-mode") + 1], "sdr-native")
+        self.assertIn("bt2100", command[edp:])
+        self.assertIn("auto", command[edp:])
         self.assertEqual(runner.current_mode("HDMI-1"), "3840x2160@60.000")
         self.assertEqual(runner.current_mode("eDP-1"), "2880x1800@60.001")
+        self.assertEqual(runner.current_color_mode("HDMI-1"), "sdr-native")
+        self.assertEqual(runner.current_rgb_range("HDMI-1"), "limited")
+        self.assertEqual(runner.current_color_mode("eDP-1"), "bt2100")
+        self.assertEqual(runner.current_rgb_range("eDP-1"), "auto")
         saved = self.store.load()["refresh"]
         self.assertNotIn("layout", saved)
         self.assertEqual(saved["prior_mode"], "2880x1800@90.001")
@@ -280,8 +418,15 @@ class RefreshMultiMonitorTests(unittest.TestCase):
         self.assertIn("HDMI-1", sets[0])
         self.assertIn("eDP-1", sets[0])
         self.assertIn("2880x1800@90.001", sets[0])
+        self.assertIn("--color-mode", sets[0])
+        self.assertIn("--rgb-range", sets[0])
+        self.assertIn("bt2100", sets[0])
         self.assertEqual(runner.current_mode("eDP-1"), "2880x1800@90.001")
         self.assertEqual(runner.current_mode("HDMI-1"), "3840x2160@60.000")
+        self.assertEqual(runner.current_color_mode("HDMI-1"), "sdr-native")
+        self.assertEqual(runner.current_rgb_range("HDMI-1"), "limited")
+        self.assertEqual(runner.current_color_mode("eDP-1"), "bt2100")
+        self.assertEqual(runner.current_rgb_range("eDP-1"), "auto")
 
 
 class FailingStore:
@@ -352,12 +497,15 @@ class FullscreenScalingTests(unittest.TestCase):
                 self.assertEqual(status["prior_scale"], "1.6666666269302368")
                 self.assertEqual(runner.sets(), [[
                     "set", "--logical-monitor", "--monitor", "eDP-1",
-                    "--mode", "2880x1800@90.001", "--scale", "1",
+                    "--mode", "2880x1800@90.001", "--color-mode", "bt2100",
+                    "--rgb-range", "auto", "--scale", "1",
                     "--transform", "normal", "--x", "0", "--y", "0",
                     "--primary",
                 ]])
                 self.assertNotIn("--persistent", runner.sets()[0])
                 self.assertEqual(runner.current_scale(), "1")
+                self.assertEqual(runner.current_color_mode(), "bt2100")
+                self.assertEqual(runner.current_rgb_range(), "auto")
                 saved = self.store.load()["fullscreen_scaling"]
                 self.assertTrue(saved["active"])
                 self.assertEqual(saved["connector"], "eDP-1")
@@ -368,6 +516,66 @@ class FullscreenScalingTests(unittest.TestCase):
                 self.assertTrue(status["active"])
                 self.assertEqual(status["state"], "applied")
                 self.assertEqual(len(runner.sets()), before)
+
+    def test_hdr_color_mode_and_rgb_range_preserved_on_scaling_apply_and_restore(self):
+        runner, controller = self.controller()
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        self.assertEqual(runner.current_rgb_range(), "auto")
+        status = controller.reconcile(True, True)
+        self.assertTrue(status["active"])
+        apply_command = runner.sets()[0]
+        mode_index = apply_command.index("--mode")
+        self.assertEqual(
+            apply_command[mode_index:mode_index + 6],
+            ["--mode", "2880x1800@90.001", "--color-mode", "bt2100",
+             "--rgb-range", "auto"],
+        )
+        self.assertEqual(runner.current_scale(), "1")
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        self.assertEqual(runner.current_rgb_range(), "auto")
+        runner.commands.clear()
+        status = controller.reconcile(False, True)
+        self.assertFalse(status["active"])
+        self.assertEqual(status["state"], "inactive")
+        restore_command = runner.sets()[0]
+        mode_index = restore_command.index("--mode")
+        self.assertEqual(
+            restore_command[mode_index:mode_index + 6],
+            ["--mode", "2880x1800@90.001", "--color-mode", "bt2100",
+             "--rgb-range", "auto"],
+        )
+        self.assertEqual(runner.current_scale(), "1.6666666269302368")
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        self.assertEqual(runner.current_rgb_range(), "auto")
+
+    def test_user_hdr_change_during_session_is_respected_on_restore(self):
+        runner, controller = self.controller()
+        controller.reconcile(True, True)
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        # The user changes HDR/RGB range while scale 1 remains applied; the
+        # restore write must re-read and keep the current properties.
+        runner.connectors["eDP-1"] = replace(
+            runner.connectors["eDP-1"],
+            color_mode="sdr-native",
+            rgb_range="full",
+        )
+        runner.commands.clear()
+        status = controller.reconcile(False, True)
+        self.assertFalse(status["active"])
+        self.assertEqual(status["state"], "inactive")
+        self.assertFalse(status["overridden"])
+        restore_command = runner.sets()[0]
+        self.assertEqual(
+            restore_command[restore_command.index("--color-mode") + 1],
+            "sdr-native",
+        )
+        self.assertEqual(
+            restore_command[restore_command.index("--rgb-range") + 1],
+            "full",
+        )
+        self.assertEqual(runner.current_color_mode(), "sdr-native")
+        self.assertEqual(runner.current_rgb_range(), "full")
+        self.assertEqual(runner.current_scale(), "1.6666666269302368")
 
     def test_integer_scale_is_left_unchanged(self):
         for scale in ("1.0", "2.0"):
@@ -847,12 +1055,17 @@ class CombinedRefreshScalingTests(unittest.TestCase):
         self.assertTrue(status["scaling"]["active"])
         self.assertEqual(runner.current_mode(), "2880x1800@60.001")
         self.assertEqual(runner.current_scale(), "1")
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        self.assertEqual(runner.current_rgb_range(), "auto")
         sets = runner.sets()
         self.assertEqual(len(sets), 2)
         self.assertIn("2880x1800@60.001", sets[0])
         self.assertIn("1.6666666269302368", sets[0])
+        self.assertIn("--color-mode", sets[0])
+        self.assertIn("--rgb-range", sets[0])
         self.assertIn("2880x1800@60.001", sets[1])
         self.assertIn("1", sets[1])
+        self.assertIn("bt2100", sets[1])
         # Idle repeated reconcile does not re-run gdctl set.
         runner.commands.clear()
         coordinator.reconcile(True, config)
@@ -865,6 +1078,8 @@ class CombinedRefreshScalingTests(unittest.TestCase):
         self.assertFalse(status["scaling"]["active"])
         self.assertEqual(runner.current_mode(), "2880x1800@90.001")
         self.assertEqual(runner.current_scale(), "1.6666666269302368")
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        self.assertEqual(runner.current_rgb_range(), "auto")
         sets = runner.sets()
         self.assertEqual(len(sets), 2)
         self.assertIn("2880x1800@90.001", sets[0])
@@ -886,12 +1101,16 @@ class CombinedRefreshScalingTests(unittest.TestCase):
         coordinator.reconcile(True, config)
         self.assertEqual(runner.current_mode(), "2880x1800@60.001")
         self.assertEqual(runner.current_scale(), "1")
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        self.assertEqual(runner.current_rgb_range(), "auto")
         runner.commands.clear()
         status = coordinator.restore_all()
         self.assertFalse(status["refresh"]["active"])
         self.assertFalse(status["scaling"]["active"])
         self.assertEqual(runner.current_mode(), "2880x1800@90.001")
         self.assertEqual(runner.current_scale(), "1.6666666269302368")
+        self.assertEqual(runner.current_color_mode(), "bt2100")
+        self.assertEqual(runner.current_rgb_range(), "auto")
         self.assertEqual(len(runner.sets()), 2)
         self.assertEqual(self.store.load(), {})
 

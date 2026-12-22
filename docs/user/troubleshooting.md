@@ -90,7 +90,9 @@ path is verified upstream-fixed.
 
 ## Fullscreen scaling and native-scaling trial
 
-`game_disable_fractional_scaling` is opt-in and off by default. When debugging it,
+`game_disable_fractional_scaling` is opt-in and off by default. On this laptop it is
+currently enabled and persisted in `/etc/tm2119-power/policy.conf`, so a qualifying
+fullscreen launch applies automatically without toggling mid-game. When debugging it,
 check the `Optimizulina` and `Fullscreen scaling` lines from
 `tm2119-power-profile status` and the service journal.
 
@@ -119,6 +121,12 @@ check the `Optimizulina` and `Fullscreen scaling` lines from
   is not overwritten by a later layout re-check. If runtime-state persistence fails,
   the status also stays pending with an error until the store recovers or the session
   ends; the manual scale is still not overwritten.
+- **HDR or color mode / RGB range changes:** display writes read the current layout
+  with `gdctl show -p` and re-emit every monitor's `color-mode` (for example `bt2100`
+  HDR) and `rgb-range` on fullscreen-scaling and 60 Hz refresh apply/restore. If you
+  change HDR/color mode or RGB range manually during a fullscreen session, the
+  restore write re-reads and keeps that current value instead of restoring a stale
+  one; such a change is not treated as a scale override.
 - **Sensor unavailable diagnostics:** the extension must be installed and enabled with
   `GetFocusedWindowState` (re-copying the extension while Shell is running may need a
   logout/login). Without the extension the daemon falls back to X11/EWMH under the

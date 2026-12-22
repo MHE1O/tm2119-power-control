@@ -178,14 +178,19 @@ The daemon tracks whether a focused fullscreen Optimizulina game is running:
   configuration, and no re-check runs while idle.
 - **Automatic state:** `optimizulina.fullscreen` reports a focused fullscreen game on
   any monitor; windowed/unfocused games report `active` without `fullscreen`.
-- **`game_disable_fractional_scaling` (default off, AC and battery):** when enabled
-  and a focused fullscreen Optimizulina game runs with the display configured as the
-  single built-in logical monitor at a fractional scale, the daemon sets that
-  logical monitor to scale `1` non-persistently while preserving mode, transform,
-  position, primary status, and all other monitors. It restores the exact prior scale
-  when fullscreen/focus/sensor is lost, the game exits after grace, the switch or
-  automatic policy is disabled, or the service stops/uninstalls; startup reconciles
-  stale saved scaling. Multi-monitor layouts and integer scales are left unchanged.
+- **`game_disable_fractional_scaling` (default off, AC and battery):** opt-in switch.
+  When enabled and a focused fullscreen Optimizulina game runs with the display
+  configured as the single built-in logical monitor at a fractional scale, the daemon
+  sets that logical monitor to scale `1` non-persistently while preserving mode,
+  transform, position, primary status, color mode (for example `bt2100` HDR), RGB
+  range, and all other monitors; discovery uses `gdctl show -p` so those properties are
+  read and re-emitted on apply. It restores the exact prior scale when
+  fullscreen/focus/sensor is lost, the game exits after grace, the switch or automatic
+  policy is disabled, or the service stops/uninstalls, keeping the current color mode
+  and RGB range; startup reconciles stale saved scaling. Multi-monitor layouts and
+  integer scales are left unchanged. On this laptop the switch is currently enabled
+  and persisted in `/etc/tm2119-power/policy.conf`, so the next qualifying fullscreen
+  launch applies automatically without a mid-game toggle (the default remains off).
 - **Manual changes and failures:** if you change the scale manually during a game the
   daemon does not revert it; it latches the manual override for that fullscreen session
   (persisting an overridden record when possible) and leaves the session alone. Manual
@@ -197,7 +202,9 @@ The daemon tracks whether a focused fullscreen Optimizulina game is running:
   the game ending, or disabling the switch/policy resets the session so a later
   fullscreen session applies normally. If runtime-state persistence fails, the latch
   stays in memory with a pending error and is retried, so the manual scale is still not
-  overwritten. A failed `gdctl` command records a pending error and retries without
+  overwritten. A manual HDR/color-mode or RGB-range change during the session is
+  re-read and kept when scaling restores; only scale is compared for the manual
+  override latch. A failed `gdctl` command records a pending error and retries without
   blocking profile switching. 60 Hz refresh and scaling coordinate through a shared
   layout writer so both effects are restored together.
 - **Native-scaling trial:** the experimental `xwayland-native-scaling` procedure and
@@ -212,15 +219,16 @@ restores all of them on AC, automatic-policy disable, service stop (SIGTERM/SIGI
 and uninstall. Each runs in isolation: a failure is logged and does not block profile
 switching. Originals are saved in `/var/lib/tm2119-power/runtime-state.json`.
 
-- **Refresh rate (default off):** runs `gdctl show`/`gdctl show --modes` as the
+- **Refresh rate (default off):** runs `gdctl show -p`/`gdctl show --modes` as the
   desktop user to discover the built-in panel and a same-resolution 60 Hz mode (for
   example `2880x1800@60.001` for `2880x1800@90.001`). It is disabled by default
   because GNOME blanks the screen for 2–3 seconds when switching modes on this panel;
   enable `refresh_60hz_battery` to opt in. When enabled, on battery it applies that
-  mode with `gdctl set --logical-monitor` preserving scale, transform, position, and
-  primary status; on AC/disable/stop/uninstall it restores the recorded prior mode.
-  Desktop-not-ready failures are logged and retried; missing `gdctl` or no 60 Hz
-  equivalent is skipped without forcing another resolution.
+  mode with `gdctl set --logical-monitor` preserving scale, transform, position,
+  primary status, color mode (including `bt2100` HDR), and RGB range; on
+  AC/disable/stop/uninstall it restores the recorded prior mode while keeping the
+  current color mode and RGB range. Desktop-not-ready failures are logged and retried;
+  missing `gdctl` or no 60 Hz equivalent is skipped without forcing another resolution.
 - **Fullscreen fractional scaling (default off):** opt-in
   `game_disable_fractional_scaling`; see
   [Fullscreen sensor and fractional scaling](#fullscreen-sensor-and-fractional-scaling).
