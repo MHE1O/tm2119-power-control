@@ -16,6 +16,9 @@ _SCALE_RE = re.compile(r"Scale:\s*([0-9.]+)")
 _TRANSFORM_RE = re.compile(r"Transform:\s*(\S+)")
 _PRIMARY_RE = re.compile(r"Primary:\s*(yes|no)", re.IGNORECASE)
 _DISPLAY_NAME_RE = re.compile(r"\(([^()]*)\)\s*$")
+_PROPERTY_ARROW_RE = re.compile(r"⇒|→|=>|->")
+_COLOR_MODE_RE = re.compile(r"\bcolor-mode\b\s*(?:⇒|→|=>|->)\s*(\S+)")
+_RGB_RANGE_RE = re.compile(r"\brgb-range\b\s*(?:⇒|→|=>|->)\s*(\S+)")
 
 
 class SideEffectError(RuntimeError):
@@ -35,6 +38,8 @@ class ConnectorInfo:
     product: str = ""
     current_mode: str | None = None
     modes: tuple[str, ...] = ()
+    color_mode: str | None = None
+    rgb_range: str | None = None
 
 
 @dataclass(frozen=True)
@@ -151,13 +156,25 @@ def _parse_monitor_blocks(lines: list[str]) -> list[ConnectorInfo]:
         product = ""
         current_mode = None
         modes: list[str] = []
+        color_mode = None
+        rgb_range = None
         for index, line in enumerate(block):
             stripped = line.strip()
             if stripped.startswith("Vendor:"):
                 vendor = stripped.split(":", 1)[1].strip()
             elif stripped.startswith("Product:"):
                 product = stripped.split(":", 1)[1].strip()
-            if "mode" in stripped.lower() and "modes (" not in stripped.lower():
+            color_match = _COLOR_MODE_RE.search(stripped)
+            if color_match:
+                color_mode = color_match.group(1)
+            rgb_match = _RGB_RANGE_RE.search(stripped)
+            if rgb_match:
+                rgb_range = rgb_match.group(1)
+            if (
+                "mode" in stripped.lower()
+                and "modes (" not in stripped.lower()
+                and not _PROPERTY_ARROW_RE.search(stripped)
+            ):
                 tail = stripped
                 if "Current mode" in stripped or "Preferred mode" in stripped:
                     tail = stripped.split("mode", 1)[1]
@@ -180,6 +197,8 @@ def _parse_monitor_blocks(lines: list[str]) -> list[ConnectorInfo]:
             product=product,
             current_mode=current_mode,
             modes=tuple(modes),
+            color_mode=color_mode,
+            rgb_range=rgb_range,
         ))
     return connectors
 
@@ -280,12 +299,16 @@ def parse_gdctl_show(output: str) -> dict:
         "connector": builtin.name if builtin is not None else None,
         "current_mode": builtin.current_mode if builtin is not None else None,
         "modes": list(builtin.modes) if builtin is not None else [],
+        "color_mode": builtin.color_mode if builtin is not None else None,
+        "rgb_range": builtin.rgb_range if builtin is not None else None,
         "layout": {
             "scale": logical.scale if logical is not None else None,
             "transform": logical.transform if logical is not None else "normal",
             "x": logical.x if logical is not None else 0,
             "y": logical.y if logical is not None else 0,
             "primary": logical.primary if logical is not None else False,
+            "color_mode": builtin.color_mode if builtin is not None else None,
+            "rgb_range": builtin.rgb_range if builtin is not None else None,
         },
         "display": layout,
     }
@@ -299,6 +322,10 @@ def build_gdctl_set_args(connector: str, mode: str, layout: dict | None) -> list
         "--mode", mode,
     ]
     layout = layout or {}
+    if layout.get("color_mode"):
+        args.extend(["--color-mode", str(layout["color_mode"])])
+    if layout.get("rgb_range"):
+        args.extend(["--rgb-range", str(layout["rgb_range"])])
     if layout.get("scale") is not None:
         args.extend(["--scale", str(layout["scale"])])
     if layout.get("transform"):
@@ -322,6 +349,8 @@ def build_gdctl_layout_args(
     preserved; `gdctl set` stays non-persistent. `changes` maps connector name
     to overrides owned by the caller (for example `{"mode": "..."}` or
     `{"scale": "1"}`); fields not owned by the caller come from `layout`.
+    Each monitor's `color_mode`/`rgb_range` is re-emitted after `--mode` so HDR
+    and RGB range are preserved across non-persistent writes.
     """
     changes = changes or {}
     logicals = list(layout.logical_monitors)
@@ -351,9 +380,19 @@ def build_gdctl_layout_args(
             mode = override.get("mode")
             if mode is None and connector is not None:
                 mode = connector.current_mode
+            color_mode = override.get("color_mode")
+            if color_mode is None and connector is not None:
+                color_mode = connector.color_mode
+            rgb_range = override.get("rgb_range")
+            if rgb_range is None and connector is not None:
+                rgb_range = connector.rgb_range
             args.extend(["--monitor", name])
             if mode:
                 args.extend(["--mode", str(mode)])
+            if color_mode:
+                args.extend(["--color-mode", str(color_mode)])
+            if rgb_range:
+                args.extend(["--rgb-range", str(rgb_range)])
             covered.add(name)
         scale = logical.scale
         for name in connectors:

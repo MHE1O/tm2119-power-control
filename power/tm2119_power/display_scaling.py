@@ -98,10 +98,10 @@ class FullscreenScalingController:
         return result
 
     def discover(self) -> DisplayLayout:
-        show = self._run_ok(["show"])
+        show = self._run_ok(["show", "-p"])
         layout = parse_display_layout(getattr(show, "stdout", "") or "")
         if not layout.connectors or not layout.logical_monitors:
-            raise SideEffectError("gdctl show returned no display layout")
+            raise SideEffectError("gdctl show -p returned no display layout")
         return layout
 
     def _apply_layout(self, layout: DisplayLayout, connector: str, scale: str) -> None:

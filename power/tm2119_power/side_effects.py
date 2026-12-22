@@ -137,7 +137,7 @@ class RefreshController:
         return result
 
     def discover(self) -> dict:
-        show = self._run_ok(["show"])
+        show = self._run_ok(["show", "-p"])
         modes = self._run_ok(["show", "--modes"])
         show_layout = parse_display_layout(getattr(show, "stdout", "") or "")
         modes_layout = parse_display_layout(getattr(modes, "stdout", "") or "")

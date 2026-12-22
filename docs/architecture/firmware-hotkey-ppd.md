@@ -39,7 +39,7 @@ STNM poll.
 - Runs a bounded fullscreen-sensor poll (0.5–1 s target, ≤ 1 s timeout, no overlap,
   isolated from the main loop) **only while an Optimizulina game is active** and
   automatic policy is on, regardless of the fullscreen-scaling switch, so
-  `optimizulina.fullscreen` stays accurate. `gdctl show` is cached around display
+  `optimizulina.fullscreen` stays accurate. `gdctl show -p` is cached around display
   transitions instead of running on every poll; idle paths spawn no helper. A hung
   sensor does not block PPD/UPower policy handling. See
   [`optimizulina.md`](optimizulina.md#fullscreen-sensor).

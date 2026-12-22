@@ -142,7 +142,7 @@ not enable scaling.
 - Each sensor call has a short timeout (≤ 1 s), never overlaps a previous in-flight
   call, and is isolated from the main loop in the GLib runtime so a hung helper does
   not block PPD/UPower policy handling. The sensor result is cached; layout reads
-  (`gdctl show`) happen around transitions and on the bounded layout re-check below,
+  (`gdctl show -p`) happen around transitions and on the bounded layout re-check below,
   not on every sensor poll.
 - While a focused fullscreen Optimizulina game is active with automatic policy and
   `game_disable_fractional_scaling` enabled, the daemon also re-checks the current
@@ -167,10 +167,19 @@ configurations skip scaling entirely (`fullscreen` may still be true); an intege
 scale such as `1` or `2` is left unchanged.
 
 `power/tm2119_power/display_layout.py` is the shared parser/writer for
-`gdctl show`/`gdctl show --modes`. Every `gdctl set --logical-monitor` emits all
-logical monitors and connectors (mode, scale, transform, position, primary, and
-connector membership), never only the built-in one, and never passes `--persistent`.
-Field ownership is split: `RefreshController` owns the built-in mode and
+`gdctl show -p`/`gdctl show --modes`. Discovery reads monitor properties with
+`gdctl show -p`; each connector's `color-mode` and `rgb-range` are parsed from its
+per-monitor `Properties` block (`color-mode ⇒ bt2100`, `rgb-range ⇒ auto`, tolerating
+`=>`/`->`; absent or malformed properties stay `None`). `combine_display_layouts` keeps
+those properties from the `show -p` layout while merging modes from
+`gdctl show --modes`. Every `gdctl set --logical-monitor` emits all logical monitors
+and connectors, including per-monitor `--color-mode`/`--rgb-range` after `--mode`
+alongside mode, scale, transform, position, and primary status, never only the
+built-in one, and never passes `--persistent`. This preserves HDR (`bt2100`) and RGB
+range across fullscreen-scaling apply/restore and 60 Hz refresh apply/restore; writes
+always use the freshly read current layout, so a user HDR/color-mode change during a
+session is kept on restore and only scale changes are treated as overrides. Field
+ownership is split: `RefreshController` owns the built-in mode and
 `FullscreenScalingController` owns its scale; each reads the current layout on every
 write and changes only its own field, so 60 Hz refresh and scale 1 compose instead of
 replaying stale snapshots. Display writes are serialized by the side-effect
@@ -180,8 +189,8 @@ State machine:
 
 1. Save the exact prior scale string (`fullscreen_scaling` in
    `/var/lib/tm2119-power/runtime-state.json`), apply scale `1` preserving mode,
-   transform, position, and primary status, then latch `applied` so sensor polling
-   does not re-run the write.
+   transform, position, primary status, color mode, and RGB range, then latch
+   `applied` so sensor polling does not re-run the write.
 2. Compare only the owned scale. If the observed built-in scale differs from 1 while
    applied, treat it as a manual user change: keep an in-memory `overridden` latch for
    the current fullscreen session (persisting the overridden record when possible) and
@@ -190,12 +199,13 @@ State machine:
    fullscreen, ending the game, or toggling the switch off clears the latch. Mode
    changes by refresh are not overrides.
 3. Restore the saved prior scale using the current layout (preserving current mode,
-   transform, position, primary, and all monitors) on fullscreen/focus loss, sensor
-   loss, game exit after grace, switch off, automatic-policy off, service stop,
-   uninstall, or stale-state startup reconciliation. `monitors.xml` is never written.
-   Startup restores if the current built-in scale is still 1; otherwise it clears the
-   stale state so a manual change wins. A failed `gdctl` command records a pending
-   error and is retried without blocking profile switching.
+   transform, position, primary, color mode, RGB range, and all monitors) on
+   fullscreen/focus loss, sensor loss, game exit after grace, switch off,
+   automatic-policy off, service stop, uninstall, or stale-state startup
+   reconciliation. `monitors.xml` is never written. Startup restores if the current
+   built-in scale is still 1; otherwise it clears the stale state so a manual change
+   wins. A failed `gdctl` command records a pending error and is retried without
+   blocking profile switching.
 
 Manual scale changes are respected while a fullscreen game is active, even when
 scaling was not applied: if the session starts at an integer scale such as `2` or on a

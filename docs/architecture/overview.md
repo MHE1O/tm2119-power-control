@@ -72,8 +72,9 @@ PPD synchronization mechanics.
 - `inhibit.py`: logind idle and GNOME SessionManager idle/screensaver inhibition.
 - `side_effects.py`: refresh, brightness, USB, xray timer, PPD action, and
   fullscreen-scaling coordination with saved-state restoration.
-- `display_layout.py`: shared `gdctl show` layout parser and complete non-persistent
-  `gdctl set` writer preserving every logical monitor/connector.
+- `display_layout.py`: shared `gdctl show -p` layout parser (including per-monitor
+  `color-mode`/`rgb-range` properties) and complete non-persistent `gdctl set` writer
+  preserving every logical monitor/connector and HDR/color settings.
 - `display_scaling.py`: `FullscreenScalingController` (single-built-in-monitor
   gating, scale 1 apply, exact restore, latches, manual override, pending retry).
 - `fullscreen_sensor.py`: extension `GetFocusedWindowState` primary sensor, X11/EWMH

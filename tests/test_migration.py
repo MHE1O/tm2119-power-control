@@ -115,6 +115,32 @@ exit 0
 
 FAKE_GDCTL = r"""#!/usr/bin/env bash
 echo "gdctl $*" >> "$TM2119_TEST_LOG"
+case " $* " in
+  *" -p "*)
+cat <<'EOF'
+Monitors:
+└──Monitor eDP-1 (Built-in display)
+   ├──Vendor: SDC
+   ├──Product: 0x416a
+   ├──Current mode
+   │   └──2880x1800@90.001
+   └──Properties: (7)
+       ├──is-builtin ⇒  yes
+       ├──color-mode ⇒  bt2100
+       ├──supported-color-modes ⇒  [default, sdr-native, bt2100]
+       └──rgb-range ⇒  auto
+
+Logical monitors:
+└──Logical monitor #1
+   ├──Position: (0, 0)
+   ├──Scale: 1.0
+   ├──Transform: normal
+   ├──Primary: yes
+   └──Monitors: (1)
+       └──eDP-1 (Built-in display)
+EOF
+    ;;
+  *" --modes "*)
 cat <<'EOF'
 Monitors:
 └──Monitor eDP-1 (Built-in display)
@@ -133,6 +159,25 @@ Logical monitors:
    └──Monitors: (1)
        └──eDP-1 (Built-in display)
 EOF
+    ;;
+  *)
+cat <<'EOF'
+Monitors:
+└──Monitor eDP-1 (Built-in display)
+   ├──Current mode
+   │   └──2880x1800@90.001
+
+Logical monitors:
+└──Logical monitor #1
+   ├──Position: (0, 0)
+   ├──Scale: 1.0
+   ├──Transform: normal
+   ├──Primary: yes
+   └──Monitors: (1)
+       └──eDP-1 (Built-in display)
+EOF
+    ;;
+esac
 exit 0
 """
 
@@ -544,6 +589,8 @@ class MigrationUninstallTests(unittest.TestCase):
         self.assertEqual(self.fixture.gpu_dpm.read_text().strip(), "auto")
         self.assertIn("gdctl set", self.fixture.logged)
         self.assertIn("2880x1800@90.001", self.fixture.logged)
+        self.assertIn("--color-mode bt2100", self.fixture.logged)
+        self.assertIn("--rgb-range auto", self.fixture.logged)
         # Fullscreen scaling restore composes its prior scale into the current
         # layout while preserving the restored refresh mode.
         self.assertIn("1.6666666269302368", self.fixture.logged)

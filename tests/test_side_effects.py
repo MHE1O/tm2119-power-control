@@ -29,9 +29,17 @@ SHOW_OUTPUT = """Monitors:
    ├──Product: 0x416a
    ├──Current mode
    │   └──2880x1800@90.001
-   └──Preferences
+   │       └──Properties: (2)
+   │           ├──is-current ⇒  yes
+   │           └──is-preferred ⇒  yes
+   ├──Preferences
        └──Backlight:
            └──value ⇒  100
+   └──Properties: (7)
+       ├──is-builtin ⇒  yes
+       ├──color-mode ⇒  bt2100
+       ├──supported-color-modes ⇒  [default, sdr-native, bt2100]
+       └──rgb-range ⇒  auto
 
 Logical monitors:
 └──Logical monitor #1
@@ -60,12 +68,18 @@ MULTI_MONITOR_SHOW_OUTPUT = """Monitors:
 │   └──Modes (2)
 │       ├──3840x2160@60.000
 │       └──2560x1440@60.000
+│   └──Properties: (2)
+│       ├──color-mode ⇒  sdr-native
+│       └──rgb-range ⇒  limited
 └──Monitor eDP-1 (Built-in display)
     ├──Current mode
     │   └──2880x1800@90.001
     └──Modes (2)
         ├──2880x1800@90.001
         └──2880x1800@60.001
+    └──Properties: (2)
+        ├──color-mode ⇒  bt2100
+        └──rgb-range ⇒  auto
 
 Logical monitors:
 ├──Logical monitor #1
@@ -99,7 +113,7 @@ class FakeGdctlRunner:
         self.commands.append(list(args))
         if args and args[0] == "set" and self.fail_set:
             raise DesktopUnavailable("refresh set failed")
-        if args == ["show"]:
+        if args == ["show", "-p"]:
             return SimpleNamespace(returncode=0, stdout=SHOW_OUTPUT, stderr="")
         if args == ["show", "--modes"]:
             return SimpleNamespace(returncode=0, stdout=MODES_OUTPUT, stderr="")
@@ -116,6 +130,10 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(parsed["layout"]["scale"], "1.6666666269302368")
         self.assertEqual(parsed["layout"]["transform"], "normal")
         self.assertTrue(parsed["layout"]["primary"])
+        self.assertEqual(parsed["color_mode"], "bt2100")
+        self.assertEqual(parsed["rgb_range"], "auto")
+        self.assertEqual(parsed["layout"]["color_mode"], "bt2100")
+        self.assertEqual(parsed["layout"]["rgb_range"], "auto")
         modes = parse_gdctl_show(MODES_OUTPUT)["modes"]
         self.assertEqual(choose_same_resolution_60hz("2880x1800@90.001", modes), "2880x1800@60.001")
         self.assertIsNone(choose_same_resolution_60hz("2560x1440@90.001", modes))
@@ -124,6 +142,12 @@ class RefreshTests(unittest.TestCase):
         self.assertIn("--scale", args)
         self.assertIn("--transform", args)
         self.assertIn("--primary", args)
+        mode_index = args.index("--mode")
+        self.assertEqual(
+            args[mode_index:mode_index + 6],
+            ["--mode", "2880x1800@60.001", "--color-mode", "bt2100",
+             "--rgb-range", "auto"],
+        )
 
     def test_parse_show_selects_only_builtin_monitor_and_logical_block(self):
         parsed = parse_gdctl_show(MULTI_MONITOR_SHOW_OUTPUT)
@@ -136,6 +160,14 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(parsed["layout"]["y"], 0)
         self.assertFalse(parsed["layout"]["primary"])
         self.assertNotIn("3840x2160@60.000", parsed["modes"])
+        self.assertEqual(parsed["color_mode"], "bt2100")
+        self.assertEqual(parsed["rgb_range"], "auto")
+        self.assertEqual(
+            parsed["display"].connector("HDMI-1").color_mode, "sdr-native"
+        )
+        self.assertEqual(
+            parsed["display"].connector("HDMI-1").rgb_range, "limited"
+        )
 
     def test_battery_apply_no_repeat_and_ac_restore(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -150,6 +182,18 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(len(set_commands), 1)
             self.assertEqual(set_commands[0][-1], "--primary")
             self.assertIn("2880x1800@60.001", set_commands[0])
+            self.assertEqual(
+                set_commands[0][set_commands[0].index("--color-mode") + 1],
+                "bt2100",
+            )
+            self.assertEqual(
+                set_commands[0][set_commands[0].index("--rgb-range") + 1],
+                "auto",
+            )
+            self.assertEqual(
+                set_commands[0][set_commands[0].index("--scale") + 1],
+                "1.6666666269302368",
+            )
             saved = store.load()["refresh"]
             self.assertTrue(saved["active"])
             self.assertEqual(saved["prior_mode"], "2880x1800@90.001")
@@ -163,6 +207,18 @@ class RefreshTests(unittest.TestCase):
             restore_commands = [cmd for cmd in runner.commands if cmd[0] == "set"][1:]
             self.assertEqual(len(restore_commands), 1)
             self.assertIn("2880x1800@90.001", restore_commands[0])
+            self.assertEqual(
+                restore_commands[0][restore_commands[0].index("--color-mode") + 1],
+                "bt2100",
+            )
+            self.assertEqual(
+                restore_commands[0][restore_commands[0].index("--rgb-range") + 1],
+                "auto",
+            )
+            self.assertEqual(
+                restore_commands[0][restore_commands[0].index("--scale") + 1],
+                "1.6666666269302368",
+            )
             self.assertNotIn("refresh", store.load())
 
     def test_disabled_does_not_touch_display(self):

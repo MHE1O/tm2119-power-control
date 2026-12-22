@@ -1040,10 +1040,13 @@ class DaemonSideEffectIntegrationTests(unittest.TestCase):
 
             def run(self, args, timeout=10):
                 self.commands.append(list(args))
-                if args == ["show"]:
+                if args == ["show", "-p"]:
                     stdout = (
                         "Monitors:\nMonitor eDP-1 (Built-in display)\n"
                         "Current mode\n2880x1800@90.001\n"
+                        "Properties: (2)\n"
+                        "color-mode ⇒  bt2100\n"
+                        "rgb-range ⇒  auto\n"
                         "Logical monitors:\nPosition: (0, 0)\nScale: 1.666\n"
                         "Transform: normal\nPrimary: yes\n"
                     )
@@ -1079,6 +1082,14 @@ class DaemonSideEffectIntegrationTests(unittest.TestCase):
         set_commands = [cmd for cmd in runner.commands if cmd and cmd[0] == "set"]
         self.assertEqual(len(set_commands), 1)
         self.assertIn("2880x1800@90.001", set_commands[0])
+        self.assertEqual(
+            set_commands[0][set_commands[0].index("--color-mode") + 1],
+            "bt2100",
+        )
+        self.assertEqual(
+            set_commands[0][set_commands[0].index("--rgb-range") + 1],
+            "auto",
+        )
         self.assertNotIn("refresh", harness.runtime_store.load())
 
 
@@ -1342,6 +1353,15 @@ class OptimizulinaDaemonTests(unittest.TestCase):
         self.assertEqual(opt["scaling"]["state"], "applied")
         self.assertTrue(opt["scaling"]["active"])
         self.assertEqual(harness.gdctl.current_scale(), "1")
+        self.assertEqual(harness.gdctl.current_color_mode(), "bt2100")
+        self.assertEqual(harness.gdctl.current_rgb_range(), "auto")
+        apply_command = harness.gdctl.sets()[0]
+        self.assertEqual(
+            apply_command[apply_command.index("--color-mode") + 1], "bt2100"
+        )
+        self.assertEqual(
+            apply_command[apply_command.index("--rgb-range") + 1], "auto"
+        )
         self.assertEqual(harness.runtime_store.load()["fullscreen_scaling"]["prior_scale"],
                          "1.6666666269302368")
         text = "\n".join(format_policy_status(snapshot))
@@ -1355,6 +1375,8 @@ class OptimizulinaDaemonTests(unittest.TestCase):
         self.assertEqual(snapshot["optimizulina"]["game_scopes"], [])
         self.assertFalse(snapshot["optimizulina"]["scaling"]["active"])
         self.assertEqual(harness.gdctl.current_scale(), "1.6666666269302368")
+        self.assertEqual(harness.gdctl.current_color_mode(), "bt2100")
+        self.assertEqual(harness.gdctl.current_rgb_range(), "auto")
         self.assertNotIn("fullscreen_scaling", harness.runtime_store.load())
         self.assertFalse(harness.ppd.own_hold_present())
 

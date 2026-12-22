@@ -18,7 +18,7 @@ rather than overwriting the file.
 | `low_battery_enabled` | `true` | boolean |
 | `low_battery_threshold` | `20` | 0–100 percent |
 | `refresh_60hz_battery` | `false` | boolean — opt-in; GNOME blanks the screen briefly during mode switch |
-| `game_disable_fractional_scaling` | `false` | boolean — opt-in; sets the single built-in display to scale 1 during focused fullscreen Optimizulina games (AC and battery; brief display reconfiguration; skipped with external monitors) |
+| `game_disable_fractional_scaling` | `false` | boolean — opt-in; sets the single built-in display to scale 1 during focused fullscreen Optimizulina games (AC and battery; brief display reconfiguration; skipped with external monitors; preserves HDR/color mode and RGB range) |
 | `brightness_cap_enabled` | `false` | boolean |
 | `brightness_cap_percent` | `80` | 1–100 percent |
 | `usb_autosuspend_enabled` | `true` | boolean |
