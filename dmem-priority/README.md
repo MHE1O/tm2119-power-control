@@ -62,31 +62,52 @@ region is cleared at startup or when a scope leaves the game set.
 
 ## Provenance
 
-### Live deployment snapshot (2026-12-19, Europe/Moscow)
+### Deployment history
 
-The live files were captured read-only on 2026-12-19 into `dmem-priority/`; live
-files were not modified, and they still match these hashes. Redeploying the updated
-repository copy to the live system is a separate, explicitly consented action.
+#### 2026-12-18 install / 2026-12-19 capture (superseded)
+
+The original live files were captured read-only on 2026-12-19 into `dmem-priority/`;
+that baseline is retained here for history. It was replaced on 2026-12-20 (below).
 
 | Source path | Repo file | SHA-256 |
 | --- | --- | --- |
-| `/usr/local/sbin/dmem-priority` | `dmem-priority/dmem-priority` (live snapshot) | `287a9479aaf2cc8d1ddbb679cbde09066770765e9077c2a62ed073e4862cc3ec` |
+| `/usr/local/sbin/dmem-priority` | old live snapshot | `287a9479aaf2cc8d1ddbb679cbde09066770765e9077c2a62ed073e4862cc3ec` |
 | `/etc/systemd/system/dmem-priority.service` | `dmem-priority/dmem-priority.service` | `25953b026dd5dcd8fbc585b98e195ccab8995dd9061653e618a148f878a494b1` |
-| `/etc/dmem-priority.conf` | `dmem-priority/dmem-priority.conf` (live snapshot) | `01e766ead6ba57455b701db9fc4eea2c2420e15233f39993740d8d2ae8a467a4` |
+| `/etc/dmem-priority.conf` | `dmem-priority/dmem-priority.conf` | `01e766ead6ba57455b701db9fc4eea2c2420e15233f39993740d8d2ae8a467a4` |
+
+#### 2026-12-20 redeploy (current)
+
+`sudo ./dmem-priority/install.sh` was run with explicit user approval on 2026-12-20.
+It preserved `/etc/dmem-priority.conf`, installed the updated daemon and the
+self-contained detector copy `/usr/local/lib/dmem-priority/optimizulina.py`, and
+restarted the service. The laptop rebooted at 01:26; the unit is enabled/active and
+re-enabled the dmem controller chain at boot. Current live hashes:
+
+| Source path | Repo file | SHA-256 |
+| --- | --- | --- |
+| `/usr/local/sbin/dmem-priority` | `dmem-priority/dmem-priority` | `030b86225224f63ebadbf573f7acdee91e57ddc01b4d5b9786481a7342c18ae7` |
+| `/usr/local/lib/dmem-priority/optimizulina.py` | `../power/optimizulina.py` | `d7867bbc470e63fdef3a7d3e47aad795f0ebc2fd5a9dd6f8347c16cc61f5a0ed` |
+| `/etc/systemd/system/dmem-priority.service` | `dmem-priority/dmem-priority.service` | `25953b026dd5dcd8fbc585b98e195ccab8995dd9061653e618a148f878a494b1` |
+| `/etc/dmem-priority.conf` | preserved local config | `01e766ead6ba57455b701db9fc4eea2c2420e15233f39993740d8d2ae8a467a4` |
 
 ### Maintained repository files (Optimizulina shared detector)
 
 The repository copy was updated by `optimizulina-fullscreen-scaling` to use the
 shared detector, clear protection from scopes leaving the game set, reconcile stale
-startup protection, and document the shared detection settings. The live service
-still runs the snapshot above until redeployed with explicit consent.
+startup protection, and document the shared detection settings. It has been the
+live deployment since 2026-12-20; see `docs/operations/laptop-state.md` for the
+current verified snapshot.
 
 | Repo file | SHA-256 |
 | --- | --- |
 | `dmem-priority/dmem-priority` | `030b86225224f63ebadbf573f7acdee91e57ddc01b4d5b9786481a7342c18ae7` |
 | `dmem-priority/dmem-priority.service` | `25953b026dd5dcd8fbc585b98e195ccab8995dd9061653e618a148f878a494b1` |
 | `dmem-priority/dmem-priority.conf` | `7dfd07d9b9628051f4ff450cff4edf29690e3d6c09b4581f4f867746e3c83f19` |
-| `../power/optimizulina.py` (installed copy source) | see repository checksum at deploy time |
+| `../power/optimizulina.py` (installed copy source) | `d7867bbc470e63fdef3a7d3e47aad795f0ebc2fd5a9dd6f8347c16cc61f5a0ed` |
+
+The repository `dmem-priority.conf` carries newer shared-settings comments
+(`7dfd…`); the live `/etc/dmem-priority.conf` keeps the preserved baseline content
+(`01e7…`) as intended, so the two config files differ only by comments.
 
 ## Install / update / remove (optional, separate from power-control)
 
@@ -122,6 +143,6 @@ power-control installers.
   settings reload, and `+dmem` chain enablement.
 - Static ownership check: `grep -n 'dmem' install.sh uninstall.sh scripts/*` returns
   no matches.
-- This change did not execute the scripts against the live system; live deployment
-  is a separate user-approved action documented in
-  [`../docs/maintenance/rollout-and-rollback.md`](../docs/maintenance/rollout-and-rollback.md).
+ The scripts are never run by tests or root power-control installers. The component
+ was deployed live only in the explicitly user-approved 2026-12-20 action recorded
+ above; see [`../docs/maintenance/rollout-and-rollback.md`](../docs/maintenance/rollout-and-rollback.md).

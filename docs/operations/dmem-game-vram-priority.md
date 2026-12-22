@@ -1,21 +1,22 @@
 # dmem game VRAM priority — TM2119
 
-**Installed:** 2026-12-18 15:10–15:23 Europe/Moscow
-**Service state:** `dmem-priority.service` is **enabled** and **active** (verified 2026-12-19)
-**Scope:** system-level; adopted into this repository as the `dmem-priority/` component
-on 2026-12-19 as a byte-for-byte snapshot of the live deployment (live files unchanged;
-see [`dmem-priority/README.md`](../../dmem-priority/README.md)).
-**Last verified:** 2026-12-19 (read-only snapshot/hashes and service state; see
-[`laptop-state.md`](laptop-state.md))
+**First installed:** 2026-12-18 15:10–15:23 Europe/Moscow
+**Live redeployed:** 2026-12-20 (updated daemon + shared detector copy; config preserved)
+**Service state:** `dmem-priority.service` is **enabled** and **active** (verified 2026-12-22);
+the dmem controller chain was re-enabled at the 2026-12-20 01:26 reboot.
+**Scope:** system-level; maintained as the `dmem-priority/` component; see
+[`dmem-priority/README.md`](../../dmem-priority/README.md).
+**Last verified:** 2026-12-22 (read-only state/hashes; see [`laptop-state.md`](laptop-state.md))
 
-> **Repository update (2026-12-19, live unchanged):** the maintained `dmem-priority/`
-> component now uses the shared Optimizulina detector copied to
-> `/usr/local/lib/dmem-priority/optimizulina.py` (see
-> [`../architecture/optimizulina.md`](../architecture/optimizulina.md)), clears
+> **Current deployment (2026-12-20):** the maintained `dmem-priority/` daemon
+> (`030b8622…`) and shared Optimizulina detector copy (`d7867bbc…`) are live;
+> `/etc/dmem-priority.conf` was preserved (`01e766ea…`) and the unit is unchanged
+> (`25953b02…`). The maintained component uses the shared detector documented in
+> [`../architecture/optimizulina.md`](../architecture/optimizulina.md), clears
 > protection from scopes leaving the game set, reconciles stale game protection at
-> startup, and reloads shared detection settings. The live service still runs the
-> 2026-12-18 snapshot described below until it is separately redeployed with explicit
-> user consent and the reboot caveat.
+> startup, and reloads shared detection settings. The 2026-12-18/19 sections below
+> are historical context; the current state is in §5 and
+> [`laptop-state.md`](laptop-state.md).
 
 ---
 
@@ -61,7 +62,7 @@ its resolution or use Windows.
 | Path | Purpose |
 |---|---|
 | `/usr/local/sbin/dmem-priority` | Python 3 root daemon, runs continuously |
-| `/usr/local/lib/dmem-priority/optimizulina.py` | Self-contained shared Optimizulina detector copy (maintained repo copy; not yet live) |
+| `/usr/local/lib/dmem-priority/optimizulina.py` | Self-contained shared Optimizulina detector copy (installed 2026-12-20; matches repo) |
 | `/etc/systemd/system/dmem-priority.service` | systemd unit, `WantedBy=multi-user.target`, `Restart=always` |
 | `/etc/dmem-priority.conf` | Optional user config (installed only if absent) |
 
@@ -211,30 +212,42 @@ Dummy-scope tests on **2026-12-18 15:22–15:23** (temporary cgroups under
   relative to `/sys/fs/cgroup`, not `/sys/fs/cgroup`-prefixed) was found and
   fixed; the Wine test above passes after reinstall.
 
-Not yet tested: launching a **real** game with the final all-games service
-(the service was installed after the Black Mesa crash; Black Mesa was not
-relaunched during setup). Dummy scopes exercise the exact detection/protection
-code path.
+The final all-games plus shared-detection service was exercised with a **real**
+Black Mesa launch on 2026-12-20 during fullscreen-scaling validation: the game
+scope `app-steam-app362890-11680.scope` received `dmem.min`/`dmem.low` 1.5 GiB;
+`dsh-subprocess-*` scopes stayed at 0 and stale protection was cleared. That run
+also exposed the Steam-launch-helper scope edge noted in §5. The dummy scopes
+above remain the repeatable regression coverage.
 
 ---
 
-## 5. Current state (2026-12-18 ~15:24)
+## 5. Current state (2026-12-22)
 
-- `dmem-priority.service`: **enabled + active**, root daemon.
+- `dmem-priority.service`: **enabled + active**, root daemon; verified after the
+  2026-12-20 01:26 reboot and again on 2026-12-22.
+- Deployment: updated daemon `030b8622…` and detector copy `d7867bbc…` live;
+  unit `25953b02…` unchanged; `/etc/dmem-priority.conf` preserved (`01e766ea…`).
 - `dmem` controller: enabled through `root → user.slice → user-1000.slice →
-  user@1000.service → session.slice/app.slice`.
+  user@1000.service → session.slice/app.slice`; boot log shows `+dmem`.
 - Config: `/etc/dmem-priority.conf` with defaults (`PROTECT_MIB=1536`,
   `DETECT_WINE_PROTON=1`, `EXTRA_GAME_GLOBS=`).
 - Background caps: **none** (the daemon only sets `dmem.min`/`dmem.low` on game
   scopes; it does not set `dmem.max` anywhere).
-- Black Mesa / other games: **not running**.
-- `tm2119-power-control`: **source untouched**; only `AGENTS.md` and this
-  document were added.
+- Black Mesa / other games: **not running** at the 2026-12-22 snapshot. During the
+  2026-12-20 01:33–01:37 fullscreen-scaling validation, the game scope
+  `app-steam-app362890-11680.scope` was protected at 1.5 GiB; `dsh-subprocess-*`
+  scopes remained 0 and stale protection from earlier scopes was cleared.
+- Known detection edge: the Steam client scope `app-gnome-steam-7735.scope` was also
+  classified as a game scope and protected at 1.5 GiB because
+  `steam-runtime-launch-client`/`steam-runtime-supervisor` in it carry Steam launch
+  markers; a separate helper-list fix is pending (see `laptop-state.md`).
+- `tm2119-power-control`: deployed 2026-12-20; the HDR-preservation fix is merged
+  in the repo but not yet installed (see `laptop-state.md`).
 - `gamemode`: package installed, `gamemoded` **inactive**; not used/enabled by
   this setup (see §7).
-- Existing root-charged VRAM (~1.8 GiB at setup time) remains until apps
-  restart or reboot. The 2 GiB UMA, 2 GiB BIOS max, 32-bit Black Mesa limit, and
-  zram repair are unchanged.
+- The 2026-12-18 root-charged VRAM (~1.8 GiB) was cleared by the 2026-12-20 reboot;
+  the 2 GiB UMA, 2 GiB BIOS max, 32-bit Black Mesa limit, and zram repair are
+  unchanged.
 
 ---
 
@@ -355,3 +368,6 @@ power-profile handling; enabling GameMode could conflict with it. It was
 | 15:24 | Documentation written; 15:31 moved into `~/tm2119-power-control` (this project) |
 | 2026-12-19 | Adopted as the in-repo `dmem-priority/` component (byte-for-byte snapshot; live service unchanged; hashes in `docs/operations/laptop-state.md`) |
 | 2026-12-19 | Updated repository component to use the shared Optimizulina detector, clear protection on game-set exit, reconcile stale startup protection, and reload shared detection settings; live service still unchanged until separate approved redeploy |
+| 2026-12-20 01:21–01:26 | User-approved `./install.sh` and `dmem-priority/install.sh` deploys; config preserved; reboot at 01:26 re-enabled `+dmem` and reset accounting |
+| 2026-12-20 01:33–01:37 | Black Mesa fullscreen-scaling validation; game scope protected at 1.5 GiB; HDR-omission bug found; game closed afterwards |
+| 2026-12-22 | HDR-preservation fix merged in repo (not yet installed); read-only state snapshot in `docs/operations/laptop-state.md` |

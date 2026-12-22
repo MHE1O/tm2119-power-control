@@ -1,9 +1,9 @@
-# Laptop state snapshot (2026-12-19)
+# Laptop state snapshot (2026-12-22)
 
-Read-only inspection of the live TM2119 laptop on **2026-12-19 between 16:25 and
-16:29 Europe/Moscow**, after the `organize-project-structure` work was captured.
-This document records what was observed; the inspection did not modify services,
-cgroups, drivers, or installed files.
+Read-only inspection of the live TM2119 laptop on **2026-12-22 10:56 Europe/Moscow**,
+after the 2026-12-20 deployment and reboot. This supersedes the pre-deployment
+2026-12-19 snapshot (available in git history). Inspection did not modify services,
+cgroups, drivers, display settings, or installed files.
 
 Related docs:
 [`dmem-game-vram-priority.md`](dmem-game-vram-priority.md) (full dmem design and
@@ -22,81 +22,108 @@ management), [`../../dmem-priority/README.md`](../../dmem-priority/README.md)
 | `power-profiles-daemon.service` | `enabled` | `active` |
 | `dmem-priority.service` | `enabled` | `active` |
 
-- `org.tm2119.PowerPolicy` on the system bus was owned by the root daemon
-  (`busctl --system status org.tm2119.PowerPolicy`: PID 1754, UID 0).
-- `powerprofilesctl get` returned `power-saver`.
-- Snapshot `/run/tm2119-power/state.json` (daemon running): power source `battery`,
-  battery 88% discharging, automatic policy enabled, base and effective profile
-  `power-saver` (`automatic-battery`), low-battery override inactive, no game or
-  performance app active, no PPD holds, refresh/brightness off, USB autosuspend
-  active for `8-1.1` (`046d:c52f`) and `9-1.3` (`05e3:0749`), xray timer active at 30 s
-  with drop-in `/etc/systemd/system/xray-failover.timer.d/50-tm2119-battery.conf`,
-  `amdgpu_dpm` supported and disabled.
+- Boot: `2026-12-20 01:26:03` (uptime ~2 days 9.5 hours at the snapshot).
+- `powerprofilesctl get` returned `balanced`; `/run/tm2119-power/state.json` shows
+  AC power, automatic policy enabled, base/effective `balanced`
+  (`automatic-ac`), no last/PPD errors, Optimizulina inactive (no game),
+  performance apps inactive, scaling enabled but inactive, no PPD holds.
+- Boot log: `tm2119-power-profile` started, applied `balanced`, and exported
+  `org.tm2119.PowerPolicy`. One early `ShowProfile` warning occurred at 01:26:14
+  before the Shell extension finished registering; the extension is now
+  `ACTIVE` and `GetFocusedWindowState` responds.
+- `/etc/tm2119-power/policy.conf` (701 bytes, SHA-256
+  `101b2be1057d63ff189d579bcb495757592e296465bd229fb392c38f3d49015f`):
+  `automatic_policy = true`, `remember_user_profile = false`,
+  `refresh_60hz_battery = false`, **`game_disable_fractional_scaling = true`**.
+  The last key remains opt-in/default-off in code; it was enabled live on
+  2026-12-20 for the fullscreen-scaling test. It is persisted in `policy.conf`.
 
-## Power-control component
+## Display and HDR state
 
-Installed by `./install.sh` (file timestamps 2026-12-17 12:20–12:21); no install or
-uninstall was run during this snapshot. Observed installed paths:
+- `eDP-1`: mode `2880x1800@90.001`, logical scale `1.6666666269302368`,
+  position `(0, 0)`, transform `normal`, primary `yes`; single logical monitor.
+- `gdctl show -p`: `color-mode ⇒ bt2100` (HDR), `rgb-range ⇒ auto`.
+- `~/.config/monitors.xml` SHA-256
+  `eee0b29f8440e04ec0141e7566341d10ba259685eca26c819d777e8ece5c6b2a`.
+- No Black Mesa or other game process is running.
+
+**Pending HDR-preservation deployment:** on 2026-12-20 the pre-fix installed
+display helper omitted `--color-mode` when it applied fullscreen scale `1`, which
+temporarily dropped HDR (`bt2100`). The repo now contains the fix
+(`preserve-hdr-in-display-writes`, merged at `e5f3826`; `display_layout.py`
+SHA-256 `5af1537a8aec2c511ab9547102c131fd6b714f0b37c647c7d0e8ae9f309cac13`), but
+the live build still has the pre-fix file (SHA-256
+`4fe91ea5607350ff2cd9b906968d56f5c48e5379f03ce106983b3abf430d2505`). Until the next
+root `./install.sh`, applying scale `1` can still disable HDR. HDR is currently
+on again (`bt2100`).
+
+## Power-control deployment (2026-12-20)
+
+`./install.sh` was run as root on 2026-12-20 (01:21–01:22) with user approval; the
+laptop was restarted at 01:26. Deployed extension files match the repo:
+`extension.js` `3bf10e81…`, `prefs.js` `70a5a802…`. The new shared detector
+`/usr/local/lib/tm2119-power/optimizulina.py` is installed (`d7867bbc…`). The
+installed `display_layout.py` is the pre-HDR-fix build noted above.
+
+Black Mesa was run for live validation on 2026-12-20 01:33–01:37: Optimizulina
+became active/fullscreen (`game_app_ids: ['362890']`), profile went to
+`performance` (`game-ac`), inhibition became active, and the display moved from
+scale `1.6666666269302368` to `1.0` with XWayland `3456x2160 → 2880x1800` when
+`game_disable_fractional_scaling` was enabled mid-game. The run also exposed the
+HDR omission fixed in the pending repository change. The game was closed before
+end of the session; the daemon returned to `balanced`.
+
+Live power-control observations (no install/restart during snapshot):
 
 | Path | Observed |
 | --- | --- |
-| `/etc/systemd/system/tm2119-power-profile.service` | 830 bytes, root-owned `0644` |
-| `/usr/local/bin/tm2119-power-profile` | 353 bytes, root-owned `0755` |
-| `/usr/local/bin/tm2119-acpi-provision` | 5588 bytes, root-owned `0755` |
-| `/usr/local/bin/tm2119-cu-fix` | 18683 bytes, root-owned `0755` |
-| `/usr/local/libexec/power-profiles-daemon-tm2119` | 471104 bytes, root-owned `0755` |
-| `/usr/local/lib/tm2119-power/tm2119_power/` | installed Python package (directory) |
-| `/usr/local/share/tm2119/tm2119-runtime.aml` | installed SSDT |
-| `/etc/tm2119-power/policy.conf` | 662 bytes, default policy values |
-| `/etc/tm2119-power/desktop-user` | 6 bytes, recorded desktop username |
-| `/var/lib/tm2119-power/` | state dir: `acpi-call-modules` (183 bytes), `conflict-state.json` (403 bytes), `fixed-radv.manifest` (190 bytes), `runtime-state.json` (383 bytes) |
-| `/run/tm2119-power/state.json` | live policy snapshot (3547 bytes at 16:29) |
-| `/lib/modules/7.3.8-201.nobara.fc44.x86_64/extra/acpi_call.ko.zst` | module returned by `modinfo -n acpi_call` |
-| `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `extension.js`, `metadata.json`, `prefs.js` |
+| `/usr/local/lib/tm2119-power/tm2119_power/` | installed package; `display_layout.py` pre-HDR hash above |
+| `/usr/local/lib/tm2119-power/optimizulina.py` | `d7867bbc470e63fdef3a7d3e47aad795f0ebc2fd5a9dd6f8347c16cc61f5a0ed` |
+| `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `extension.js` `3bf10e81…`, `prefs.js` `70a5a802…` |
+| `/etc/tm2119-power/policy.conf` | 701 bytes, `101b2be1…` |
+| `/run/tm2119-power/state.json` | live policy snapshot; `optimizulina`/`scaling` keys present |
+| `/var/lib/tm2119-power/` | state dir (recovery/conflict/runtime state; preserved) |
 
-`fixed-radv.manifest` recorded two verified fixed driver paths
-(`/usr/lib64/libvulkan_radeon.so`, `/usr/lib/libvulkan_radeon.so`).
-`conflict-state.json` held recorded original states for `falcond`,
-`auto_power_profile`, `gsd_low_battery`, and `amdgpu_dpm`.
+## dmem-priority deployment (2026-12-20)
 
-SHA-256 hashes of installed power-control files observed at snapshot time:
+`dmem-priority/install.sh` was run as root on 2026-12-20 with user approval.
+`/etc/dmem-priority.conf` was preserved; the new daemon and shared detector copy
+were installed and the service was restarted; the reboot at 01:26 then re-enabled
+the dmem controller chain and reset accounting. Boot log recorded `+dmem` on the
+root/user/session/app chain; no errors. Current files:
 
-| File | SHA-256 |
+| Path | SHA-256 |
 | --- | --- |
-| `/etc/systemd/system/tm2119-power-profile.service` | `07e1bd39605a837142228d97e042033cc14a47b7b1f9e563bae4e02095227060` |
-| `/usr/local/bin/tm2119-power-profile` | `403c21d2d13a8c5f4e32feda7e6e86c7818d5a526a63cc12a86f4f77281d768f` |
-| `/usr/local/bin/tm2119-acpi-provision` | `d09e430f0f41d5052afa821059723ccd25c6b221a3e76a9d3f668bde4020c595` |
-| `/usr/local/bin/tm2119-cu-fix` | `d9a87241a5cc4ae6e5699f1a53af6577596ad9bd59de045d4ad3f343a4d451ba` |
-| `/usr/local/libexec/power-profiles-daemon-tm2119` | `5b87303e803a448218dcf6c52bfae56dfc284bedc9f0579330e392f3ae60b8a8` |
+| `/usr/local/sbin/dmem-priority` | `030b86225224f63ebadbf573f7acdee91e57ddc01b4d5b9786481a7342c18ae7` (matches repo) |
+| `/usr/local/lib/dmem-priority/optimizulina.py` | `d7867bbc470e63fdef3a7d3e47aad795f0ebc2fd5a9dd6f8347c16cc61f5a0ed` (matches repo) |
+| `/etc/systemd/system/dmem-priority.service` | `25953b026dd5dcd8fbc585b98e195ccab8995dd9061653e618a148f878a494b1` (unchanged) |
+| `/etc/dmem-priority.conf` | `01e766ead6ba57455b701db9fc4eea2c2420e15233f39993740d8d2ae8a467a4` (preserved) |
 
-## dmem-priority component
+The live config still has the defaults (`PROTECT_MIB=1536`, `DETECT_WINE_PROTON=1`,
+empty `EXTRA_GAME_GLOBS=`); the repo copy of the config carries the newer shared-
+settings comments and is intentionally not copied over an existing live config.
+The new daemon cleared stale game protection on app-slice scopes outside the current
+game set (including `dsh-subprocess-*`). During the 2026-12-20 Black Mesa run it
+protected the game scope (`app-steam-app362890-11680.scope`) at 1.5 GiB. Known
+remaining detection edge: `steam-runtime-launch-client`/`steam-runtime-supervisor`
+in `app-gnome-steam-*` still carry Steam launch markers, so that Steam client scope
+is also classified as a game scope/protected until a separate helper-list fix.
 
-The live root service files were snapshotted byte-for-byte into `dmem-priority/` on
-2026-12-19 (read-only source). Source and repo copy hashes matched, and the live
-files still matched the baseline recorded before the repository work started; the
-live files were not modified.
+## Pending follow-ups
 
-| Source path | Repo file | Mode | SHA-256 |
-| --- | --- | --- | --- |
-| `/usr/local/sbin/dmem-priority` | `dmem-priority/dmem-priority` | 0755 | `287a9479aaf2cc8d1ddbb679cbde09066770765e9077c2a62ed073e4862cc3ec` |
-| `/etc/systemd/system/dmem-priority.service` | `dmem-priority/dmem-priority.service` | 0644 | `25953b026dd5dcd8fbc585b98e195ccab8995dd9061653e618a148f878a494b1` |
-| `/etc/dmem-priority.conf` | `dmem-priority/dmem-priority.conf` | 0644 | `01e766ead6ba57455b701db9fc4eea2c2420e15233f39993740d8d2ae8a467a4` |
-
-The config content is the default `PROTECT_MIB=1536`, `DETECT_WINE_PROTON=1`, empty
-`EXTRA_GAME_GLOBS=`. The service state was unchanged before and after the snapshot:
-`enabled` and `active`.
-
-The table above records the live 2026-12-19 snapshot. The maintained repository copy
-was later updated by `optimizulina-fullscreen-scaling` to use the shared Optimizulina
-detector (`/usr/local/lib/dmem-priority/optimizulina.py`), clear protection when a
-scope leaves the game set, and reconcile stale startup protection; those live files
-were **not** changed and still match the hashes above. The repository hashes and the
-redeploy/rollback note are in [`../../dmem-priority/README.md`](../../dmem-priority/README.md).
+1. Deploy the HDR-preservation fix with `./install.sh` (root, user approval); then
+   verify Black Mesa fullscreen scaling applies automatically with the switch on,
+   `color-mode bt2100`/`rgb-range auto` survive apply and restore, and close the
+   game afterward. Until then, fullscreen scaling can still drop HDR.
+2. Fix the Steam helper-scope classification (`steam-runtime-launch-client`/
+   `steam-runtime-supervisor`) separately and redeploy `dmem-priority` + power
+   daemon.
+3. Decide whether `game_disable_fractional_scaling` should become default-on for
+   fresh installs; it is currently opt-in/default-off but enabled and persisted
+   live. The first Black Mesa launch on 2026-12-20 did not scale because the switch
+   was still off until the test enabled it.
 
 ## Read-only health checks
-
-The commands below only read service state, files, and snapshots; none applies
-policy, restarts services, or modifies files:
 
 ```sh
 systemctl is-enabled tm2119-power-profile.service power-profiles-daemon.service dmem-priority.service
@@ -106,14 +133,14 @@ busctl --system status org.tm2119.PowerPolicy
 powerprofilesctl get
 sudo tm2119-power-profile status
 journalctl -u tm2119-power-profile.service -b --no-pager
-journalctl -u dmem-priority -n 30 --no-pager
-sha256sum /usr/local/sbin/dmem-priority /etc/systemd/system/dmem-priority.service /etc/dmem-priority.conf
+journalctl -b -u dmem-priority.service --no-pager
+gdctl show -p
+sha256sum /etc/dmem-priority.conf /usr/local/sbin/dmem-priority /usr/local/lib/dmem-priority/optimizulina.py /usr/local/lib/tm2119-power/optimizulina.py
 sha256sum dmem-priority/dmem-priority dmem-priority/dmem-priority.service dmem-priority/dmem-priority.conf
 modinfo -n acpi_call
 ```
 
 `tm2119-power-profile status` is read-only but its installed wrapper uses `sudo` for
-non-root callers, so run it interactively or read `/run/tm2119-power/state.json`
-directly. Do not reboot, disable services, or modify cgroups/drivers without the
-user's consent; live redeployment of `dmem-priority` or power-control is a separate,
-explicitly approved action.
+non-root callers; read `/run/tm2119-power/state.json` or run it interactively.
+Do not reboot, disable services, or modify cgroups/drivers/display settings without
+the user's consent; live redeployment is a separate, explicitly approved action.
