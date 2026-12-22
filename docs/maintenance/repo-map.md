@@ -72,7 +72,7 @@ and overrides are in [`testing.md`](testing.md).
 | `docs/operations/` | Live-system records: `laptop-state.md`, `dmem-game-vram-priority.md` | No |
 | `tests/` | Unit and sandboxed integration tests (`test_*.py`, `fixtures/`) | No |
 | `openspec/config.yaml` | OpenSpec schema configuration (unchanged) | No |
-| `openspec/specs/` | Durable behavior specs (`activity-power-policy`, `optimizulina`, `power-policy-installation`, `power-profile-sync`, `radv-cu-fix`); active `top-bar-power-ui` adds `power-policy-ui` when archived | No |
+| `openspec/specs/` | Durable behavior specs (`activity-power-policy`, `optimizulina`, `power-policy-installation`, `power-policy-ui`, `power-profile-sync`, `radv-cu-fix`) | No |
 | `openspec/changes/` | Active changes and `archive/` history; archived changes are immutable | No |
 | `.build/` (gitignored, generated locally) | PPD source clone/build and generated `tm2119-runtime.aml`; historical stale Mesa trees may remain until cleaned (see [`build-and-cleanup.md`](build-and-cleanup.md)) | No (generated) |
 
