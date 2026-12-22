@@ -37,18 +37,18 @@ and overrides are in [`testing.md`](testing.md).
 | `acpi/tm2119-runtime.dsl` | Runtime SSDT source wrapping the firmware HAC1/EC path | Compiled via `iasl` into `.build/tm2119-runtime.aml`, then installed to `/usr/local/share/tm2119/tm2119-runtime.aml` |
 | `acpi-call/` | Bundled `acpi_call` kernel module source: `acpi_call.c`, `Makefile`, `dkms.conf` | Copied to `/usr/src/tm2119_acpi_call-1.2.2/`; DKMS registration `tm2119_acpi_call/1.2.2` rebuilds per kernel |
 | `acpi-call/acpi_call.c` | Original `acpi_call` kernel module source; retains its own copyright/license | See `acpi-call/acpi_call.c` and `LICENSE` |
-| `gnome-extension/xiaomi-power-osd@mhe10/` | GNOME Shell OSD extension: `extension.js` (`ShowProfile`, `ShowWarning`, `GetFocusedWindowState`), `metadata.json`, `prefs.js` settings UI | Copied to `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` for the desktop user |
+| `gnome-extension/xiaomi-power-osd@mhe10/` | GNOME Shell extension: `extension.js` (`ShowProfile`, `ShowWarning`, `GetFocusedWindowState`, `GetUiVersion`), top-bar `indicator.js` and scoped `stylesheet.css`, `metadata.json` (`settings-schema`), `schemas/org.gnome.shell.extensions.xiaomi-power-osd.gschema.xml` (placement settings), `prefs.js` full settings UI plus Appearance placement controls | Staged and schema-compiled by `scripts/install-power-osd.sh`, then copied to `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` for the desktop user |
 | `modules-load/tm2119-power.conf` | Boot-time module list (`acpi_call`, `acpi_configfs`) | `/etc/modules-load.d/tm2119-power.conf` |
 | `patches/power-profiles-daemon-tm2119.patch` | TM2119 PPD restrictions and `SetActionEnabled` support | Applied to the pinned PPD source under `.build/power-profiles-daemon`; built binary goes to `/usr/local/libexec/power-profiles-daemon-tm2119` |
 | `power/tm2119_power/` | Daemon, policy engine, adapters, CLI, migration, state, status, side effects | `/usr/local/lib/tm2119-power/tm2119_power/`; entry points `/usr/local/bin/tm2119-power-profile` and the service unit |
 | `power/optimizulina.py` | Canonical shared Optimizulina game detector, PID/UID helpers, shared detection settings/reload | `/usr/local/lib/tm2119-power/optimizulina.py` for power; self-contained copy `/usr/local/lib/dmem-priority/optimizulina.py` for dmem |
-| `scripts/common.sh` | Shared distro, desktop-user, DKMS, and `acpi_call` provider helpers (sourced) | Not installed |
+| `scripts/common.sh` | Shared distro, desktop-user, DKMS, and `acpi_call` provider helpers (sourced); runtime dependencies include `glib2` (pacman/dnf) or `libglib2.0-bin` (apt) for `glib-compile-schemas` | Not installed |
 | `scripts/build-install-power-profiles-daemon.sh` | Clones/builds pinned PPD and installs the patched binary | Not installed; produces `/usr/local/libexec/power-profiles-daemon-tm2119` |
 | `scripts/provision-fixed-radv.sh` | Detects, sandbox-verifies, provisions fixed distribution RADV packages, and records per-path hashes | Not installed; run from the repo by `install.sh` |
 | `scripts/tm2119-cu-fix.sh` | Per-path `check`/`fix`/`restore`/`retire-legacy` helper | `/usr/local/bin/tm2119-cu-fix` |
 | `scripts/tm2119-acpi-provision.sh` | Scoped service-start `acpi_call` recovery helper | `/usr/local/bin/tm2119-acpi-provision` |
 | `scripts/tm2119-power-profile` | CLI wrapper setting `PYTHONPATH`/`TM2119_AML` and invoking `python3 -m tm2119_power` | `/usr/local/bin/tm2119-power-profile` |
-| `scripts/install-power-osd.sh` | Copies and enables the OSD extension as the desktop user | Not installed; run from the repo during install |
+| `scripts/install-power-osd.sh` | Stages the extension in a temporary sibling, compiles its GSettings schema, swaps on success while preserving the previous extension on failure, enables it, and probes `GetFocusedWindowState`/`GetUiVersion` for logout/login warnings | Not installed; run from the repo during install (failure is non-fatal in `install.sh`) |
 | `systemd/tm2119-power-profile.service` | Root policy service unit with `ExecStartPre` ACPI/RADV helpers | `/etc/systemd/system/tm2119-power-profile.service` |
 | `systemd/power-profiles-daemon.tm2119.conf` | PPD service drop-in | `/etc/systemd/system/power-profiles-daemon.service.d/90-tm2119-boost.conf` |
 | `systemd/org.tm2119.PowerPolicy.conf` | System D-Bus policy for `org.tm2119.PowerPolicy` | `/etc/dbus-1/system.d/org.tm2119.PowerPolicy.conf` |
@@ -72,7 +72,7 @@ and overrides are in [`testing.md`](testing.md).
 | `docs/operations/` | Live-system records: `laptop-state.md`, `dmem-game-vram-priority.md` | No |
 | `tests/` | Unit and sandboxed integration tests (`test_*.py`, `fixtures/`) | No |
 | `openspec/config.yaml` | OpenSpec schema configuration (unchanged) | No |
-| `openspec/specs/` | Durable behavior specs (`activity-power-policy`, `power-policy-installation`, `power-profile-sync`, `radv-cu-fix`) | No |
+| `openspec/specs/` | Durable behavior specs (`activity-power-policy`, `optimizulina`, `power-policy-installation`, `power-profile-sync`, `radv-cu-fix`); active `top-bar-power-ui` adds `power-policy-ui` when archived | No |
 | `openspec/changes/` | Active changes and `archive/` history; archived changes are immutable | No |
 | `.build/` (gitignored, generated locally) | PPD source clone/build and generated `tm2119-runtime.aml`; historical stale Mesa trees may remain until cleaned (see [`build-and-cleanup.md`](build-and-cleanup.md)) | No (generated) |
 

@@ -32,6 +32,7 @@ The installer:
 
 1. Installs ACPI, Python, Python D-Bus/GLib (`python-dbus`/`python-gobject`,
    `python3-dbus`/`python3-gobject`, or `python3-dbus`/`python3-gi`), PPD, polkit,
+   `glib-compile-schemas` (`glib2` on pacman/dnf, `libglib2.0-bin` on apt),
    compiler, `dkms`, exact headers for the running kernel
    (`kernel-devel-$(uname -r)` plus `kernel-devel-matched`, matching
    `linux*-headers`, or `linux-headers-$(uname -r)` plus a probed meta-package), and
@@ -83,10 +84,15 @@ The installer:
    while keeping it installed, disables GSD low-battery automation, and keeps the
    supported PPD `amdgpu_dpm` action at its recorded state unless
    `amdgpu_dpm_enabled` is enabled (default off).
-10. Installs/updates the `xiaomi-power-osd@mhe10` extension (OSD plus `prefs.js`
-    settings UI, `ShowWarning`, and `GetFocusedWindowState`) and keeps it enabled. If
-    the running GNOME Shell cannot enable the newly copied extension yet, installation
-    continues and warns that a logout/login may be needed.
+10. Installs/updates the `xiaomi-power-osd@mhe10` extension (OSD/sensor, top-bar
+    indicator and compact popup, `prefs.js` settings UI plus Appearance placement
+    controls, and extension-local GSettings schema). The extension is staged in a
+    temporary sibling directory and its schema is compiled with
+    `glib-compile-schemas` before replacing the previous extension; copy/compile/swap
+    failure preserves the previous extension and is reported without blocking the
+    policy service restart. The installer probes `GetFocusedWindowState` and
+    `GetUiVersion` after enabling and warns that a logout/login is needed when the
+    running Shell still has cached old extension code or cannot enable it yet.
 11. Starts `tm2119-power-profile.service` after migration and verifies that it owns
     `org.tm2119.PowerPolicy`.
 

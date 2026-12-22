@@ -12,8 +12,10 @@ and the helper scripts. For preflight and rollback steps, see
 `scripts/common.sh`, and then:
 
 1. Checks `/sys/class/dmi/id/board_name` is `TM2119` or `XMCC2119`.
-2. Installs runtime dependencies and kernel headers for the running kernel plus the
-   kernel-header meta-package, and verifies `/lib/modules/$(uname -r)/build`.
+2. Installs runtime dependencies (including the package providing
+   `glib-compile-schemas`: `glib2` on pacman/dnf and `libglib2.0-bin` on apt) and
+   kernel headers for the running kernel plus the kernel-header meta-package, and
+   verifies `/lib/modules/$(uname -r)/build`.
 3. Runs `scripts/build-install-power-profiles-daemon.sh --install-deps`, which
    clones/checks out PPD `1a151ccd8bb42c050960f65ca3dee31effde6b36` under
    `.build/power-profiles-daemon`, applies the TM2119 patch, builds it, and installs
@@ -46,10 +48,15 @@ and the helper scripts. For preflight and rollback steps, see
 10. Loads `acpi_call` (or warns with MOK enrollment instructions under Secure Boot),
     loads `acpi_configfs`, reloads systemd, restarts the patched PPD and the system
     bus, and runs `python3 -m tm2119_power.migration install`.
-11. Installs/updates the OSD extension as the desktop user (including
-    `GetFocusedWindowState` and `ShowWarning`), re-enables and restarts
-    `tm2119-power-profile.service`, waits for `org.tm2119.PowerPolicy` ownership, and
-    reports service state and the current PPD profile.
+11. Installs/updates the `xiaomi-power-osd@mhe10` extension as the desktop user
+    (OSD/sensor `ShowProfile`/`ShowWarning`/`GetFocusedWindowState`, top-bar
+    `indicator.js`/`stylesheet.css`, compiled extension-local placement schema, and
+    `prefs.js`), staging in a temporary sibling directory and compiling the schema
+    before swapping; failure preserves the previous extension and is non-fatal to
+    `install.sh`. It enables the extension, probes `GetFocusedWindowState` and
+    `GetUiVersion` to warn when a logout/login is needed, then re-enables and
+    restarts `tm2119-power-profile.service`, waits for `org.tm2119.PowerPolicy`
+    ownership, and reports service state and the current PPD profile.
 
 ## Migration install/uninstall
 
@@ -126,7 +133,7 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | `acpi/tm2119-runtime.dsl` | compiled `.build/tm2119-runtime.aml` then `/usr/local/share/tm2119/tm2119-runtime.aml` | `.build` is gitignored |
 | `acpi-call/{acpi_call.c,Makefile,dkms.conf}` | `/usr/src/tm2119_acpi_call-1.2.2/` | DKMS source; DKMS artifacts under `/var/lib/dkms/tm2119_acpi_call/1.2.2` |
 | `patches/power-profiles-daemon-tm2119.patch` + `scripts/build-install-power-profiles-daemon.sh` | `/usr/local/libexec/power-profiles-daemon-tm2119` | Built from pinned PPD source in `.build/power-profiles-daemon` |
-| `gnome-extension/xiaomi-power-osd@mhe10/*` | `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | Desktop user; installed by `scripts/install-power-osd.sh` |
+| `gnome-extension/xiaomi-power-osd@mhe10/*` | `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | Desktop user; copied to a staged sibling with `schemas/` compiled via `glib-compile-schemas`, then swapped into place by `scripts/install-power-osd.sh`; includes top-bar `indicator.js`, scoped `stylesheet.css`, and compiled placement schema |
 | (runtime) | `/etc/tm2119-power/policy.conf`, `/etc/tm2119-power/desktop-user` | Created by install/migration |
 | (runtime) | `/var/lib/tm2119-power/` state files and manifest | See state table below |
 | `dmem-priority/*` + `power/optimizulina.py` | `/usr/local/sbin/dmem-priority`, `/usr/local/lib/dmem-priority/optimizulina.py`, `/etc/systemd/system/dmem-priority.service`, `/etc/dmem-priority.conf` | Only via `dmem-priority/install.sh`; self-contained detector copy; root installers never manage it |
@@ -155,7 +162,7 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | `/etc/systemd/system/falcond.service` | migration | Mask symlink created when falcond exists; unmasked on uninstall |
 | `/etc/systemd/system/xray-failover.timer.d/50-tm2119-battery.conf` | xray side effect | Battery drop-in; removed when not needed and on uninstall; base timer untouched |
 | `/sys/kernel/config/acpi/table/tm2119/aml` | system/service | Runtime configfs table; uninstall removes `aml` then the table directory when safe |
-| `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `install-power-osd.sh` / `uninstall.sh` | OSD extension files; replaced on install, removed on uninstall |
+| `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `install-power-osd.sh` / `uninstall.sh` | OSD, sensor, top-bar UI, prefs, and compiled GSettings schema files; compiled in staging and swapped on install (previous extension preserved on failure), removed on uninstall; placement values remain in desktop-user dconf |
 | `/usr/local/sbin/dmem-priority`, `/usr/local/lib/dmem-priority/optimizulina.py`, `/etc/systemd/system/dmem-priority.service`, `/etc/dmem-priority.conf` | `dmem-priority/{install,uninstall}.sh` | Separate component; root power-control installers never touch these; detector copy removed with the component |
 
 The `dmem` component keeps no runtime state files beyond those installed artifacts;

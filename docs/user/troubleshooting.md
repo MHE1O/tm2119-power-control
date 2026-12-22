@@ -88,6 +88,43 @@ path is verified upstream-fixed.
   `*_enabled` setting and the journal; on AC/disable/stop/uninstall the daemon restores
   the saved prior state.
 
+## Top-bar indicator, popup, and UI reload
+
+- **No top-bar icon after an update:** the running GNOME Shell caches extension
+  modules and schema metadata. If `scripts/install-power-osd.sh` reports that
+  `GetUiVersion` is missing/stale or `GetFocusedWindowState` is not loaded, log out
+  and back in before judging the update. Confirm the extension is installed and
+  `ACTIVE` with `gnome-extensions info xiaomi-power-osd@mhe10`; verify the session
+  D-Bus probe with
+  `gdbus call --session --dest org.gnome.Shell --object-path /org/tm2119/PowerProfile --method org.tm2119.PowerProfile.GetUiVersion`
+  (expected `('2',)`). If the icon or popup fails while the Shell is active, the
+  installer compiles `schemas/gschemas.compiled` in a staging directory and keeps
+  the previous extension on copy/compile/swap failure; check the installer output
+  and re-run `./install.sh`. A missing policy daemon does not remove the icon: it
+  stays with a warning icon and the popup shows the status error.
+- **Popup shows an inline error or switches are disabled:** check
+  `systemctl status tm2119-power-profile.service` and the journal. The popup reads
+  and writes only through system D-Bus `org.tm2119.PowerPolicy`; if the service or
+  `org.tm2119.power-policy.modify` rule is unavailable, actions are rejected
+  (`AuthorizationDenied`) or status is unavailable and switches are disabled rather
+  than guessing values. After fixing the service/polkit rule, press **Refresh** or
+  reopen the popup; the error clears on the next successful refresh.
+- **Indicator is in the wrong top-bar area or position:** open the extension
+  preferences (**All settings** or `gnome-extensions prefs xiaomi-power-osd@mhe10`)
+  and change **Appearance → Panel box** (`left`/`center`/`right`) or **Position in
+  box** (0–50). Unknown stored boxes fall back to `right` and out-of-range
+  positions are clamped. Placement is stored in the extension-local GSettings
+  schema (`org.gnome.shell.extensions.xiaomi-power-osd`) under the desktop user's
+  dconf and survives reinstall/restart; changing it repositions the indicator
+  without a Shell restart. If the panel role already exists or adding the button
+  fails, the extension logs a warning and retries once after the close delay
+  instead of crashing the OSD/sensor extension.
+- **Scaling switch changes nothing or HDR changes unexpectedly:** the popup switch
+  only saves `game_disable_fractional_scaling`; it never runs `gdctl` or writes
+  `monitors.xml` itself. Display changes and HDR/color-mode/RGB-range preservation
+  are daemon-owned. Check the `Fullscreen scaling`/`Optimizulina` lines in
+  `tm2119-power-profile status` and the scaling guidance below.
+
 ## Fullscreen scaling and native-scaling trial
 
 `game_disable_fractional_scaling` is opt-in and off by default. On this laptop it is

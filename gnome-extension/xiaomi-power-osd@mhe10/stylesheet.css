@@ -1,0 +1,131 @@
+.tm2119-power-panel {
+    spacing: 4px;
+}
+
+.tm2119-power-icon {
+    padding: 0;
+    margin: 0;
+}
+
+.tm2119-power-menu {
+    min-width: 280px;
+}
+
+.tm2119-power-status-item {
+    padding-top: 5px;
+    padding-bottom: 5px;
+}
+
+.tm2119-power-status-box {
+    spacing: 1px;
+}
+
+.tm2119-power-title {
+    font-weight: 700;
+    font-size: 0.98em;
+}
+
+.tm2119-power-source {
+    font-weight: 600;
+    font-size: 0.88em;
+}
+
+.tm2119-power-layer {
+    font-weight: 600;
+    font-size: 0.86em;
+}
+
+.tm2119-power-muted {
+    opacity: 0.72;
+    font-size: 0.82em;
+}
+
+.tm2119-power-warn {
+    color: #f6d32d;
+    opacity: 0.95;
+}
+
+.tm2119-power-error {
+    color: #e01b24;
+    font-size: 0.84em;
+}
+
+.tm2119-power-detail {
+    font-size: 0.82em;
+    opacity: 0.86;
+}
+
+.tm2119-power-detail-box {
+    spacing: 2px;
+}
+
+.tm2119-power-bar-item {
+    padding-top: 3px;
+    padding-bottom: 3px;
+}
+
+.tm2119-power-pill-row {
+    spacing: 5px;
+}
+
+.tm2119-power-pill {
+    padding: 4px 8px;
+    border-radius: 7px;
+    font-size: 0.88em;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.tm2119-power-pill:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+.tm2119-power-pill-active {
+    background-color: rgba(51, 209, 122, 0.18);
+    border-color: rgba(51, 209, 122, 0.55);
+}
+
+.tm2119-power-pill-content {
+    spacing: 4px;
+}
+
+.tm2119-power-compact-item {
+    padding-top: 3px;
+    padding-bottom: 3px;
+    spacing: 8px;
+}
+
+.tm2119-power-switch-label {
+    font-size: 0.94em;
+}
+
+.tm2119-power-actions-row {
+    spacing: 5px;
+}
+
+.tm2119-power-action-btn {
+    padding: 4px 6px;
+    border-radius: 7px;
+    font-size: 0.84em;
+    font-weight: 600;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.tm2119-power-action-btn:hover {
+    background-color: rgba(255, 255, 255, 0.13);
+}
+
+.tm2119-power-action-content {
+    spacing: 5px;
+}
+
+.tm2119-power-error-row {
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+
+.tm2119-power-error-label {
+    font-size: 0.84em;
+}

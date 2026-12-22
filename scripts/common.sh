@@ -33,11 +33,11 @@ install_runtime_dependencies() {
             esac
             pacman -S --needed --noconfirm acpica python python-dbus \
                 python-gobject power-profiles-daemon polkit vulkan-tools \
-                "$headers" make gcc dkms
+                glib2 "$headers" make gcc dkms
             ;;
         dnf)
             dnf install -y acpica-tools python3 python3-dbus python3-gobject \
-                power-profiles-daemon polkit \
+                power-profiles-daemon polkit glib2 \
                 vulkan-tools "kernel-devel-$kernel" kernel-devel-matched \
                 kernel-headers make gcc dkms
             ;;
@@ -77,11 +77,13 @@ install_runtime_dependencies() {
                 DEBIAN_FRONTEND=noninteractive apt-get install -y \
                     acpica-tools python3 python3-dbus python3-gi \
                     power-profiles-daemon polkitd vulkan-tools \
+                    libglib2.0-bin \
                     "linux-headers-$kernel" "$meta" make gcc dkms
             else
                 DEBIAN_FRONTEND=noninteractive apt-get install -y \
                     acpica-tools python3 python3-dbus python3-gi \
                     power-profiles-daemon polkitd vulkan-tools \
+                    libglib2.0-bin \
                     "linux-headers-$kernel" make gcc dkms
             fi
             ;;

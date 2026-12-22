@@ -26,8 +26,9 @@ in both directions.
   low-battery `power-saver` rule (default 20%).
 - Managed battery side effects (opt-in refresh 60 Hz and brightness cap, USB
   autosuspend whitelist, `xray-failover.timer` drop-in, opt-in PPD `amdgpu_dpm`, and
-  opt-in fullscreen fractional scaling to 1), OSD-only notifications, extension
-  settings UI, and a validated D-Bus API.
+  opt-in fullscreen fractional scaling to 1), OSD-only notifications, a top-bar
+  power indicator with compact profile/policy controls, extension settings UI, and a
+  validated D-Bus API.
 - One canonical Optimizulina game set shared with the optional `dmem-priority` VRAM
   protection service (self-contained detector copy; shared detection settings in
   `/etc/dmem-priority.conf`).
@@ -41,7 +42,7 @@ in both directions.
 | Component | Location | Start here |
 | --- | --- | --- |
 | Power-policy daemon, CLI, side effects, migration | `power/tm2119_power/`, `scripts/`, `systemd/` | [`docs/user/usage.md`](docs/user/usage.md), [`docs/architecture/overview.md`](docs/architecture/overview.md) |
-| OSD extension and settings UI | `gnome-extension/xiaomi-power-osd@mhe10/` | [`docs/user/configuration.md`](docs/user/configuration.md), [`docs/architecture/overview.md`](docs/architecture/overview.md) |
+| OSD, top-bar UI, and settings UI | `gnome-extension/xiaomi-power-osd@mhe10/` | [`docs/user/configuration.md`](docs/user/configuration.md), [`docs/user/usage.md`](docs/user/usage.md), [`docs/architecture/overview.md`](docs/architecture/overview.md) |
 | Installer, update, and uninstaller | `install.sh`, `uninstall.sh`, `scripts/`, `acpi/`, `acpi-call/`, `patches/` | [`docs/user/installation.md`](docs/user/installation.md), [`docs/architecture/install-and-state.md`](docs/architecture/install-and-state.md) |
 | `dmem-priority` (optional, separate root component) | `dmem-priority/` + shared `power/optimizulina.py` copy | [`dmem-priority/README.md`](dmem-priority/README.md), [`docs/operations/dmem-game-vram-priority.md`](docs/operations/dmem-game-vram-priority.md) |
 | Optimizulina gaming layer | `power/optimizulina.py`, `power/tm2119_power/`, `gnome-extension/`, `dmem-priority/` | [`docs/architecture/optimizulina.md`](docs/architecture/optimizulina.md) |
@@ -66,7 +67,8 @@ migration, and recovery.
 
 ### Use
 
-Use **Fn+K**, GNOME Quick Settings, the extension settings UI, or:
+Use **Fn+K**, GNOME Quick Settings, the extension settings UI, the top-bar
+power indicator popup, or:
 
 ```sh
 tm2119-power-profile status

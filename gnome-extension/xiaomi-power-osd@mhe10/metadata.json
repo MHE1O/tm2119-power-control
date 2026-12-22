@@ -1,7 +1,8 @@
 {
   "uuid": "xiaomi-power-osd@mhe10",
   "name": "TM2119 Power Profile OSD",
-  "description": "Shows TM2119 power-profile changes and low-battery warnings in GNOME Shell's native OSD and exposes TM2119 power-policy settings",
+  "description": "Shows TM2119 power-profile changes and low-battery warnings in GNOME Shell's native OSD, adds a top-bar power indicator with a compact controls popup, and exposes TM2119 power-policy settings",
+  "settings-schema": "org.gnome.shell.extensions.xiaomi-power-osd",
   "shell-version": ["45", "46", "47", "48", "49", "50"],
   "version": 3,
   "session-modes": ["user"]

@@ -151,6 +151,7 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
     this._policy = null;
     this._statusRows = [];
     this._statusTimer = null;
+    this._settings = this.getSettings();
 
     const page = new Adw.PreferencesPage({
       title: _('Power Policy'),
@@ -158,6 +159,7 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
     });
     window.add(page);
 
+    this._buildAppearance(page);
     this._buildGeneral(page);
     this._buildActivity(page);
     this._buildSideEffects(page);
@@ -168,6 +170,7 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
         GLib.source_remove(this._statusTimer);
         this._statusTimer = null;
       }
+      this._settings = null;
       return false;
     });
 
@@ -323,6 +326,55 @@ export default class Tm2119PowerPrefs extends ExtensionPreferences {
     this._rows = this._rows || {};
     this._rows[key] = row;
     return row;
+  }
+
+  _buildAppearance(page) {
+    const group = new Adw.PreferencesGroup({
+      title: _('Appearance'),
+      description: _('Top-bar indicator placement.'),
+    });
+    page.add(group);
+
+    const panelBoxes = ['left', 'center', 'right'];
+    const boxRow = new Adw.ComboRow({
+      title: _('Panel box'),
+      subtitle: _('Which part of the top bar contains the power indicator'),
+      model: Gtk.StringList.new([_('Left'), _('Center'), _('Right')]),
+    });
+    let currentBox = panelBoxes.indexOf(this._settings.get_string('panel-box'));
+    if (currentBox < 0)
+      currentBox = panelBoxes.indexOf('right');
+    boxRow.selected = currentBox;
+    boxRow.connect('notify::selected', () => {
+      if (!this._settings)
+        return;
+      const selectedBox = panelBoxes[boxRow.selected] ?? 'right';
+      this._settings.set_string('panel-box', selectedBox);
+    });
+    group.add(boxRow);
+
+    const positionRow = new Adw.SpinRow({
+      title: _('Position in box'),
+      subtitle: _('Index inside the selected panel box (0 = first)'),
+      adjustment: new Gtk.Adjustment({
+        lower: 0,
+        upper: 50,
+        step_increment: 1,
+        page_increment: 5,
+      }),
+    });
+    const storedPosition = this._settings.get_int('panel-position');
+    positionRow.value = Number.isFinite(storedPosition)
+      ? Math.max(0, Math.min(50, Math.trunc(storedPosition)))
+      : 0;
+    positionRow.connect('notify::value', () => {
+      if (!this._settings)
+        return;
+      const value = Number.isFinite(positionRow.value) ? positionRow.value : 0;
+      this._settings.set_int(
+        'panel-position', Math.max(0, Math.min(50, Math.round(value))));
+    });
+    group.add(positionRow);
   }
 
   _buildGeneral(page) {

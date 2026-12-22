@@ -22,11 +22,11 @@ openspec validate --all --json
 openspec list --json
 ```
 
-**Observed baseline (2026-12-20, `preserve-hdr-in-display-writes` worktree, Python
-3.14.10):** 409 tests passed (`Ran 409 tests in 18.038s`). The previous
-`fix-audit-recheck` baseline was 405 tests. Runtime varies with machine load; treat
-~16–30 s as the current baseline. The suite needs no root and never modifies the live
-system, services, cgroups, drivers, or out-of-repo files.
+**Observed baseline (2026-12-22, `top-bar-power-ui`, Python 3.14.10):** 420 tests
+passed (`Ran 420 tests in 19.736s`). The previous
+`preserve-hdr-in-display-writes` baseline was 409 tests. Runtime varies with machine
+load; treat ~16–30 s as the current baseline. The suite needs no root and never
+modifies the live system, services, cgroups, drivers, out-of-repo files.
 
 Optional tools affect only conditional tests, which skip with a clear reason when
 unavailable:
@@ -36,22 +36,31 @@ unavailable:
 - `dbus-python` for the real D-Bus object test in `test_dbus_api`;
 - Python `dbus`/`gi` runtime modules for `test_policy_components`;
 - `iasl` for the SSDT compilation test in `test_install`;
-- `gjs` for the JavaScript syntax/prefs behavior tests in `test_ui_install`.
+- `glib-compile-schemas` for the extension schema compilation test and the staging
+  installer test in `test_ui_install` / `test_install`;
+- `gjs` for the JavaScript syntax/prefs/indicator behavior harnesses in
+  `test_ui_install`.
 
 ## Headless GNOME Shell checks
 
-The real extension sensor/prefs load and the fullscreen-scaling path are checked
-outside the unit suite in an isolated headless GNOME Shell session, following
+The real extension sensor/prefs/top-bar load and the fullscreen-scaling path are
+checked outside the unit suite in an isolated headless GNOME Shell session,
+following
 `/home/mhe10/.omp/agent/managed-skills/headless-gnome-shell-testing/SKILL.md`:
 
 - Start one isolated `gnome-shell --headless --wayland --no-x11` under
   `dbus-run-session` with a temporary private `HOME`/`XDG_RUNTIME_DIR`/
-  `XDG_CONFIG_HOME`/`XDG_DATA_HOME` and a virtual/mock monitor; install the extension
-  into that temporary XDG data directory; never reuse the live display, bus, dconf,
-  or extension directory.
-- Verify `GetFocusedWindowState` through the private session bus for a focused
-  fullscreen test window, a windowed focused window, and no focused window
-  (`(false, 0, "")`), and verify the extension loads without JS errors.
+  `XDG_CONFIG_HOME`/`XDG_DATA_HOME` and a virtual/mock monitor.
+- Install the extension into that temporary XDG data directory; compile its
+  extension-local schema there with `glib-compile-schemas`; never reuse the live
+  display, bus, dconf, or extension directory. Use a private session bus and a
+  private throwaway system bus (with `DBUS_SYSTEM_BUS_ADDRESS` pointing at it) so
+  the extension's `org.tm2119.PowerPolicy` calls cannot reach the live daemon.
+- Verify `GetFocusedWindowState` and `GetUiVersion` through the private session bus
+  for a focused fullscreen test window, a windowed focused window, and no focused
+  window (`(false, uint32 0, "")`), verify the top-bar indicator button is present
+  in `Main.panel.statusArea` (a test-only inspector extension can report its
+  accessible name/status), and verify the extension loads without JS errors.
 - Verify the prefs switch for `game_disable_fractional_scaling` is built with its
   title/subtitle and default-off state, including via the deterministic GJS harness
   used by `test_ui_install` (stubbed D-Bus) and a real `gnome-extensions prefs` load
@@ -60,16 +69,28 @@ outside the unit suite in an isolated headless GNOME Shell session, following
   and clean up test processes/temp dirs afterwards. The `xwayland-native-scaling`
   trial is a separate user-approved logout step and is never part of automated tests.
 
-Observed on 2026-12-19 in this worktree: all headless checks passed — the extension
-reported `(false, 0, '')` with no focused window, `(false, pid, 'org.tm2119.TestGame')`
-for a focused windowed game, `(true, pid, 'org.tm2119.TestGame')` when fullscreen,
-`(false, pid, ...)` again after unfullscreen, `(false, 0, '')` after closing, and
-`(true, pid, 'org.tm2119.OtherApp')` for a second fullscreen app. The real
+Observed on 2026-12-19 in the previous worktree: all headless sensor/prefs checks
+passed — the extension reported `(false, 0, '')` with no focused window,
+`(false, pid, 'org.tm2119.TestGame')` for a focused windowed game,
+`(true, pid, 'org.tm2119.TestGame')` when fullscreen, `(false, pid, ...)` again after
+unfullscreen, `(false, 0, '')` after closing, and `(true, pid, 'org.tm2119.TestApp')`
+for a second fullscreen app. The real
 `gnome-extensions prefs xiaomi-power-osd@mhe10` window opened as `TM2119 Power Profile
 OSD` with no JS errors, and the real Adw/Gtk prefs harness found the default-off
 fractional-scaling switch, saved a toggle, and rendered `Optimizulina:` and
-`Fullscreen scaling:` status lines. No live display/dconf/extension changes or leftover
-test processes/temp dirs remained.
+`Fullscreen scaling:` status lines.
+
+Observed on 2026-12-22 in `top-bar-power-ui` (GNOME Shell 50.6, isolated headless
+session with temp HOME/XDG, private session and system buses): the extension
+installed with its schema compiled in the temp XDG data directory reported
+`State: ACTIVE`; `GetUiVersion` returned `('2',)`; `GetFocusedWindowState` returned
+`(false, uint32 0, '')`; the test-only inspector saw
+`Main.panel.statusArea["xiaomi-power-osd@mhe10"]` with accessible name
+`TM2119 Power: status unavailable` (expected because the isolated system bus has no
+policy daemon, exercising the warning fallback); `gnome-extensions prefs
+xiaomi-power-osd@mhe10` opened with no JS errors; and the Shell log contained only
+the expected `tm2119-power` ServiceUnknown warnings for the absent daemon. No live
+display/dconf/extension changes or leftover test processes/temp dirs remained.
 
 ## Test-only environment overrides
 
@@ -114,14 +135,14 @@ tests only; unset them for normal installs and never point them at live files:
 | `tests/test_docs.py` | 5 | Config keys/defaults table in `docs/user/configuration.md`, required behavior/commands across README+user+architecture docs, fixed-RADV docs, Optimizulina classification/sensor/scaling/trial and dmem ops docs, status sample in `docs/user/usage.md` |
 | `tests/test_docs_links.py` | 2 | Relative link targets resolve across current human docs; README reaches every doc under `docs/` plus `CONTRIBUTING.md`, `AGENTS.md`, `dmem-priority/README.md`, `tools/README.md` |
 | `tests/test_fullscreen_sensor.py` | 16 | Extension reply/active-window/wmctrl/xprop parsing, X11 sensor env discovery (desktop-user proc + Xauthority; root env never used), helper failure/timeout, extension command/errors, primary→fallback orchestration, extension/X11 budget split |
-| `tests/test_install.py` | 41 | Service wiring, removed Mesa/no-old-flow scans and build/cleanup allowlist, ACPI/EPP/PPD patch checks, install/uninstall script sandboxes, migration wiring, doc scans |
+| `tests/test_install.py` | 46 | Service wiring, removed Mesa/no-old-flow scans and build/cleanup allowlist, ACPI/EPP/PPD patch checks, install/uninstall script sandboxes (including staged extension schema compile/swap, copy/compile failure preservation, `GetUiVersion`/`GetFocusedWindowState` reload probes, non-fatal OSD failure), migration wiring, doc scans |
 | `tests/test_migration.py` | 16 | Migration helpers, PPD action state persistence, install conflict recording/migration/masking, uninstall restoration/failure preservation (including `gdctl show -p` HDR-preserving display restore) |
 | `tests/test_optimizulina.py` | 17 | Canonical detector: Steam per-game/markers/native+Flatpak, launcher scopes, Wine/Proton, ProtonFixes/Steam/DSH/launcher-helper and inherited-marker exclusions, globs/DETECT toggle, settings defaults/overrides/invalid/reload, PID→scope/UID helpers, canonical path |
 | `tests/test_policy_components.py` | 3 | Runtime imports/declarations and removal of weak-adapter code/config |
 | `tests/test_power_profile.py` | 6 | Firmware profile controller, Fn+K/EC STNM handling and OSD, bounded STNM wait |
 | `tests/test_provision_radv.py` | 15 | Fixed-RADV provisioning across Arch/Debian/Nobara, candidate sandbox verification/rejection, already-fixed/unaffected skips, failure preservation, temp-root path independence (`32`/`i686`) |
 | `tests/test_side_effects.py` | 32 | Refresh (60 Hz mode apply/restore preserving color mode/RGB range and scale), brightness, USB, xray timer, PPD `amdgpu_dpm` controllers, saved-state restore and failure isolation |
-| `tests/test_ui_install.py` | 17 | Extension `ShowProfile`/`ShowWarning`/`GetFocusedWindowState`, prefs keys (including scaling switch row/default/toggle behavior and descriptions, module-scope gettext regression), metadata, no desktop notifications, gjs syntax/prefs behavior, D-Bus/polkit files, install/uninstall wiring, event-driven runtime |
+| `tests/test_ui_install.py` | 23 | Extension `ShowProfile`/`ShowWarning`/`GetFocusedWindowState`/`GetUiVersion` and lifecycle isolation, placement schema declaration/strict compile, metadata (`settings-schema`), scoped stylesheet, prefs keys plus Appearance placement rows and behavior, no desktop notifications/display writes across all extension JS, indicator popup/polling/pending/error/reposition/placement harness, extension lifecycle harness, gjs syntax/prefs behavior, `glib-compile-schemas` dependency, D-Bus/polkit files, install/uninstall wiring, event-driven runtime |
 
 ## Adding or changing tests
 

@@ -169,12 +169,17 @@ PYTHONPATH="$ROOT/power" /usr/bin/python3 -m tm2119_power.migration install \
     --config-path "$POLICY_CONFIG" \
     --auto-power-ext-dir "$AUTO_POWER_EXT_DIR"
 
-# Install/update the OSD extension (including prefs.js and ShowWarning),
-# keeping xiaomi-power-osd@mhe10 enabled.
+# Install/update the top-bar UI/OSD extension (including its compiled schema),
+# keeping xiaomi-power-osd@mhe10 enabled. A UI failure must not block the policy
+# service restart below.
+OSD_RC=0
 runuser -u "$DESKTOP_USER" -- env HOME="$USER_HOME" \
     XDG_RUNTIME_DIR="/run/user/$USER_UID" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$USER_UID/bus" \
-    "$ROOT/scripts/install-power-osd.sh"
+    "$ROOT/scripts/install-power-osd.sh" || OSD_RC=$?
+if [ "$OSD_RC" -ne 0 ]; then
+    echo "Warning: top-bar UI/OSD extension installation failed (exit $OSD_RC); continuing with policy service restart" >&2
+fi
 
 systemctl reenable tm2119-power-profile.service
 systemctl restart tm2119-power-profile.service

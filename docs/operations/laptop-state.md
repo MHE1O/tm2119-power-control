@@ -1,9 +1,12 @@
 # Laptop state snapshot (2026-12-22)
 
 Read-only inspection of the live TM2119 laptop on **2026-12-22 10:56 Europe/Moscow**,
-after the 2026-12-20 deployment and reboot. This supersedes the pre-deployment
-2026-12-19 snapshot (available in git history). Inspection did not modify services,
-cgroups, drivers, display settings, or installed files.
+after the 2026-12-20 deployment and reboot. A separately approved root install at
+**2026-12-22 12:33** then deployed the top-bar UI/extension schema and the
+HDR-preservation display helper; the post-deploy observations are recorded below.
+This supersedes the pre-deployment 2026-12-19 snapshot (available in git history).
+The inspections did not modify services, cgroups, drivers, display settings, or
+installed files beyond the approved install.
 
 Related docs:
 [`dmem-game-vram-priority.md`](dmem-game-vram-priority.md) (full dmem design and
@@ -47,15 +50,16 @@ management), [`../../dmem-priority/README.md`](../../dmem-priority/README.md)
   `eee0b29f8440e04ec0141e7566341d10ba259685eca26c819d777e8ece5c6b2a`.
 - No Black Mesa or other game process is running.
 
-**Pending HDR-preservation deployment:** on 2026-12-20 the pre-fix installed
-display helper omitted `--color-mode` when it applied fullscreen scale `1`, which
-temporarily dropped HDR (`bt2100`). The repo now contains the fix
-(`preserve-hdr-in-display-writes`, merged at `e5f3826`; `display_layout.py`
-SHA-256 `5af1537a8aec2c511ab9547102c131fd6b714f0b37c647c7d0e8ae9f309cac13`), but
-the live build still has the pre-fix file (SHA-256
-`4fe91ea5607350ff2cd9b906968d56f5c48e5379f03ce106983b3abf430d2505`). Until the next
-root `./install.sh`, applying scale `1` can still disable HDR. HDR is currently
-on again (`bt2100`).
+**HDR-preservation deployment (2026-12-22):** the 2026-12-20 pre-fix display helper
+omitted `--color-mode` when it applied fullscreen scale `1`, temporarily dropping
+HDR (`bt2100`). The approved root `./install.sh` at 2026-12-22 12:33 deployed the
+fixed `display_layout.py`; its installed SHA-256
+`5af1537a8aec2c511ab9547102c131fd6b714f0b37c647c7d0e8ae9f309cac13` matches the
+repository copy. Read-only `gdctl show -p` after deployment still reports
+`color-mode ⇒ bt2100`, `rgb-range ⇒ auto`, mode `2880x1800@90.001`, and logical
+scale `1.6666666269302368`; `~/.config/monitors.xml` is unchanged
+(`eee0b29f…`). Live fullscreen scale-apply/restore validation with a game remains
+pending (Black Mesa was not running during the snapshot).
 
 ## Power-control deployment (2026-12-20)
 
@@ -70,18 +74,31 @@ became active/fullscreen (`game_app_ids: ['362890']`), profile went to
 `performance` (`game-ac`), inhibition became active, and the display moved from
 scale `1.6666666269302368` to `1.0` with XWayland `3456x2160 → 2880x1800` when
 `game_disable_fractional_scaling` was enabled mid-game. The run also exposed the
-HDR omission fixed in the pending repository change. The game was closed before
-end of the session; the daemon returned to `balanced`.
+HDR omission fixed in the following deployment. The game was closed before end of
+the session; the daemon returned to `balanced`.
 
-Live power-control observations (no install/restart during snapshot):
+**Top-bar UI/HDR deployment (2026-12-22 12:33):** `SUDO_ASKPASS="$HOME/.local/bin/omp-sudo-askpass" /usr/bin/sudo -A ./install.sh`
+completed successfully with user approval. It left the fixed RADV drivers and
+PPD action state unchanged, installed the fixed `display_layout.py`, staged and
+schema-compiled `xiaomi-power-osd@mhe10`, and restarted
+`tm2119-power-profile.service` (active, owning `org.tm2119.PowerPolicy`). The
+installer reported that the running GNOME Shell had not yet loaded the updated
+extension (`GetFocusedWindowState`/`GetUiVersion` probe), so the top-bar UI appears
+after logout/login; the installed extension files and compiled schema are in place.
+`policy.conf` was preserved byte-for-byte (701 bytes, SHA-256 `101b2be1…`,
+`game_disable_fractional_scaling = true`), `powerprofilesctl get` returned
+`balanced`, and `dmem-priority.service` remained enabled/active with its files
+untouched.
+
+Live power-control observations after the 2026-12-22 deployment:
 
 | Path | Observed |
 | --- | --- |
-| `/usr/local/lib/tm2119-power/tm2119_power/` | installed package; `display_layout.py` pre-HDR hash above |
+| `/usr/local/lib/tm2119-power/tm2119_power/` | installed package; `display_layout.py` `5af1537a…` (matches repo HDR fix) |
 | `/usr/local/lib/tm2119-power/optimizulina.py` | `d7867bbc470e63fdef3a7d3e47aad795f0ebc2fd5a9dd6f8347c16cc61f5a0ed` |
-| `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `extension.js` `3bf10e81…`, `prefs.js` `70a5a802…` |
-| `/etc/tm2119-power/policy.conf` | 701 bytes, `101b2be1…` |
-| `/run/tm2119-power/state.json` | live policy snapshot; `optimizulina`/`scaling` keys present |
+| `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `extension.js` `11dbd258…`, `indicator.js` `ead7fc43…`, `prefs.js` `57d90fbd…`, `metadata.json` `e5f0e877…`, `stylesheet.css` `6c9ece54…`, schema XML `92aa2696…`, compiled schema `998b8095…`; Shell reload pending logout/login |
+| `/etc/tm2119-power/policy.conf` | 701 bytes, `101b2be1…` (preserved) |
+| `/run/tm2119-power/state.json` | live policy snapshot; automatic AC `balanced`, Optimizulina inactive, scaling policy enabled but inactive |
 | `/var/lib/tm2119-power/` | state dir (recovery/conflict/runtime state; preserved) |
 
 ## dmem-priority deployment (2026-12-20)
@@ -111,10 +128,11 @@ is also classified as a game scope/protected until a separate helper-list fix.
 
 ## Pending follow-ups
 
-1. Deploy the HDR-preservation fix with `./install.sh` (root, user approval); then
-   verify Black Mesa fullscreen scaling applies automatically with the switch on,
-   `color-mode bt2100`/`rgb-range auto` survive apply and restore, and close the
-   game afterward. Until then, fullscreen scaling can still drop HDR.
+1. Log out and back in to load the updated extension in GNOME Shell, then verify the
+   top-bar indicator/popup, `GetUiVersion` (`'2'`), and **Appearance** placement
+   preferences. With the now-deployed HDR fix, verify Black Mesa fullscreen scaling
+   applies automatically with the switch on, `color-mode bt2100`/`rgb-range auto`
+   survive apply and restore, and close the game afterward.
 2. Fix the Steam helper-scope classification (`steam-runtime-launch-client`/
    `steam-runtime-supervisor`) separately and redeploy `dmem-priority` + power
    daemon.

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.gnome.shell.extensions.xiaomi-power-osd.panel-box">
+    <value nick="left" value="0"/>
+    <value nick="center" value="1"/>
+    <value nick="right" value="2"/>
+  </enum>
+
+  <schema id="org.gnome.shell.extensions.xiaomi-power-osd"
+          path="/org/gnome/shell/extensions/xiaomi-power-osd/">
+    <key name="panel-box" enum="org.gnome.shell.extensions.xiaomi-power-osd.panel-box">
+      <default>'right'</default>
+      <summary>Panel box</summary>
+      <description>Which top-bar box contains the power indicator.</description>
+    </key>
+
+    <key name="panel-position" type="i">
+      <default>0</default>
+      <range min="0" max="50"/>
+      <summary>Position in box</summary>
+      <description>Index within the selected top-bar box.</description>
+    </key>
+  </schema>
+</schemalist>

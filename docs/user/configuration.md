@@ -79,6 +79,74 @@ the fullscreen scaling toggle remains the fallback.
   Shell window (or `(false, 0, "")` when none is focused) for the daemon's fullscreen
   sensor. It reports facts only and never changes display state.
 
+## Top-bar power indicator and popup
+
+The extension adds a panel button whose icon follows the current effective power
+profile: `power-saver` uses `power-profile-power-saver-symbolic`, `balanced` uses
+`power-profile-balanced-symbolic`, and `performance` uses
+`power-profile-performance-symbolic`. An unknown or null profile falls back to the
+neutral balanced icon with an unavailable accessible name; an unreadable daemon
+status uses `dialog-warning-symbolic` instead of crashing the Shell. The indicator
+updates from a 2-second asynchronous `GetStatus` poll and refreshes immediately on
+menu open, after a mutation, and when Refresh is pressed.
+
+Clicking the indicator opens a compact popup:
+
+- The status header shows the effective profile, power source and battery
+  percentage, Optimizulina active/fullscreen state, and fullscreen-scaling state.
+  Its submenu shows detailed status including base profile, active policy source,
+  automatic-policy state, low-battery state, PPD holds, scaling error, and any
+  inline error message.
+- **Power Saver**, **Balanced**, and **Performance** pills call `SelectProfile`.
+  The highlighted pill always reflects the daemon's effective profile after the
+  next status read, including AC game holds or low-battery overrides; no pill is
+  highlighted when the profile is unknown.
+- **Automatic power policy** and **Fullscreen fractional scaling** switches send
+  partial `SetPolicy` updates containing only `automatic_policy` or
+  `game_disable_fractional_scaling`. While a mutation is pending, affected
+  controls ignore input and polls cannot overwrite their pending state. On a
+  rejected update or authorization error the popup shows the error inline, logs a
+  warning, and reloads the daemon's accepted state; the error clears on the next
+  successful refresh or menu open.
+- **Refresh** reloads policy and status; **All settings** opens the existing
+  preferences window (where low-battery and 60 Hz refresh options remain).
+
+All reads and mutations use the system D-Bus `org.tm2119.PowerPolicy` API
+(`GetPolicy`, `GetStatus`, `SetPolicy`, `SelectProfile`) through the existing
+desktop-user-scoped `org.tm2119.power-policy.modify` polkit rule. The popup does
+not add a privileged helper or require an extra `sudo`/`pkexec` prompt. The
+extension performs no display writes: changing the fullscreen-scaling switch only
+persists `game_disable_fractional_scaling`, and the daemon preserves HDR/color mode
+(`bt2100`) and RGB range when applying or restoring scale `1`, per the
+Optimizulina display-write contract. The extension uses OSD-only feedback and never
+calls desktop notifications.
+
+## Top-bar placement settings
+
+Top-bar placement is stored in the extension-local GSettings schema
+`org.gnome.shell.extensions.xiaomi-power-osd` at path
+`/org/gnome/shell/extensions/xiaomi-power-osd/`, editable under **Appearance** in
+the preferences window:
+
+| Key | Default | Values |
+| --- | --- | --- |
+| `panel-box` | `right` | enum: `left`, `center`, `right` |
+| `panel-position` | `0` | integer 0–50 (index inside the selected box) |
+
+Changing either key repositions the indicator without restarting GNOME Shell:
+the menu closes, the old button is destroyed after a short close delay, and a new
+button is added at the selected box/index. Unknown box values fall back to `right`
+and out-of-range positions are clamped to a valid non-negative index. Placement
+values persist in the desktop user's dconf across reinstall, disable/enable, and
+session restart; reinstalling the extension does not reset them.
+
+The extension advertises its UI capability through
+`org.tm2119.PowerProfile.GetUiVersion` returning `"2"` (the installer also probes
+`GetFocusedWindowState`). GNOME Shell caches extension modules and schema metadata
+in the running process, so after an update the installer warns to log out and back
+in if the running Shell still reports an old/missing `GetUiVersion` or
+`GetFocusedWindowState`; see [`troubleshooting.md`](troubleshooting.md).
+
 For the behavior controlled by these settings, see [`usage.md`](usage.md). For
 the OSD/extension implementation, see
 [`../architecture/overview.md`](../architecture/overview.md); for the game

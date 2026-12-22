@@ -399,6 +399,209 @@ class OsdInstallScriptTests(unittest.TestCase):
             self.assertIn("enable xiaomi-power-osd@mhe10", log.read_text())
 
 
+    def _run_install_script(
+        self,
+        *,
+        gdbus_body="exit 1\n",
+        glib_compile_body=None,
+        cp_body=None,
+        enable_rc=0,
+        existing_files=None,
+    ):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            commands_log = root / "commands.log"
+            gdbus_log = root / "gdbus.log"
+            _write_executable(fake_bin / "id", "#!/bin/sh\necho 1000\n")
+            _write_executable(
+                fake_bin / "gnome-extensions",
+                "#!/bin/sh\n"
+                f'printf "%s\\n" "$*" >> "{commands_log}"\n'
+                f'if [ "$1" = enable ]; then exit {enable_rc}; fi\n'
+                "exit 0\n",
+            )
+            _write_executable(
+                fake_bin / "gdbus",
+                "#!/bin/sh\n"
+                f'printf "%s\\n" "$*" >> "{gdbus_log}"\n'
+                + gdbus_body,
+            )
+            _write_executable(fake_bin / "sleep", "#!/bin/sh\nexit 0\n")
+            if glib_compile_body is not None:
+                _write_executable(
+                    fake_bin / "glib-compile-schemas", glib_compile_body
+                )
+            if cp_body is not None:
+                _write_executable(fake_bin / "cp", cp_body)
+            runtime = root / "runtime"
+            runtime.mkdir()
+            bus = runtime / "bus"
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(bus))
+            server.listen(1)
+            home = root / "home"
+            home.mkdir()
+            extension = (
+                home
+                / ".local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10"
+            )
+            if existing_files:
+                for name, text in existing_files.items():
+                    path = extension / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+            try:
+                result = subprocess.run(
+                    [
+                        "/bin/bash", str(ROOT / "scripts/install-power-osd.sh"),
+                    ],
+                    env={
+                        **os.environ,
+                        "PATH": f"{fake_bin}:/usr/bin:/bin",
+                        "HOME": str(home),
+                        "XDG_RUNTIME_DIR": str(runtime),
+                        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}",
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+            finally:
+                server.close()
+            files = {}
+            if extension.exists():
+                for path in sorted(extension.rglob("*")):
+                    if path.is_file():
+                        files[str(path.relative_to(extension))] = (
+                            path.read_text(errors="replace")
+                        )
+            parent = extension.parent
+            siblings = (
+                sorted(path.name for path in parent.iterdir())
+                if parent.exists()
+                else []
+            )
+            commands = (
+                commands_log.read_text() if commands_log.exists() else ""
+            )
+            gdbus_calls = (
+                gdbus_log.read_text() if gdbus_log.exists() else ""
+            )
+            return result, files, commands, gdbus_calls, siblings
+
+    def test_schema_compiles_in_staging_and_swap_removes_backup(self):
+        gdbus_body = """case "$*" in
+  *"org.tm2119.PowerProfile.GetUiVersion"*) echo "('2',)"; exit 0 ;;
+  *"org.tm2119.PowerProfile.GetFocusedWindowState"*) echo "(false, 0, '')"; exit 0 ;;
+  *"org.tm2119.PowerProfile.ShowProfile"*) exit 0 ;;
+  *"introspect"*) echo "interface org.tm2119.PowerProfile { method GetFocusedWindowState(); method GetUiVersion(); }"; exit 0 ;;
+esac
+exit 1
+"""
+        result, files, commands, gdbus_calls, siblings = self._run_install_script(
+            gdbus_body=gdbus_body,
+            glib_compile_body=(
+                "#!/bin/sh\n"
+                'printf "compiled" > "$1/gschemas.compiled"\n'
+                "exit 0\n"
+            ),
+            existing_files={
+                "extension.js": "// old extension\n",
+                "stale.txt": "old file\n",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("log out and back in", result.stdout.lower())
+        self.assertIn("Tm2119PowerIndicator", files["extension.js"])
+        self.assertIn("Tm2119PowerIndicator", files["indicator.js"])
+        self.assertIn("org.gnome.shell.extensions.xiaomi-power-osd", (
+            files["schemas/org.gnome.shell.extensions.xiaomi-power-osd.gschema.xml"]
+        ))
+        self.assertEqual(files["schemas/gschemas.compiled"], "compiled")
+        self.assertNotIn("stale.txt", files)
+        self.assertEqual(siblings, ["xiaomi-power-osd@mhe10"])
+        self.assertIn("disable xiaomi-power-osd@mhe10", commands)
+        self.assertIn("enable xiaomi-power-osd@mhe10", commands)
+        self.assertIn("org.tm2119.PowerProfile.ShowProfile", gdbus_calls)
+        self.assertIn("org.tm2119.PowerProfile.GetFocusedWindowState", gdbus_calls)
+        self.assertIn("org.tm2119.PowerProfile.GetUiVersion", gdbus_calls)
+
+    def test_schema_compile_failure_preserves_previous_extension(self):
+        result, files, commands, _gdbus, siblings = self._run_install_script(
+            glib_compile_body="#!/bin/sh\nexit 1\n",
+            existing_files={
+                "extension.js": "// previous extension\n",
+                "marker.txt": "keep\n",
+            },
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("compile", result.stderr)
+        self.assertIn("previous extension preserved", result.stderr)
+        self.assertEqual(
+            files,
+            {
+                "extension.js": "// previous extension\n",
+                "marker.txt": "keep\n",
+            },
+        )
+        self.assertIn("enable xiaomi-power-osd@mhe10", commands)
+        self.assertEqual(siblings, ["xiaomi-power-osd@mhe10"])
+
+    def test_staging_copy_failure_preserves_previous_extension(self):
+        result, files, _commands, _gdbus, siblings = self._run_install_script(
+            cp_body="#!/bin/sh\nexit 1\n",
+            existing_files={"extension.js": "// previous extension\n"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fail", result.stderr)
+        self.assertIn("previous extension preserved", result.stderr)
+        self.assertEqual(files, {"extension.js": "// previous extension\n"})
+        self.assertEqual(siblings, ["xiaomi-power-osd@mhe10"])
+
+    def test_stale_or_missing_ui_probe_warns_for_logout_login(self):
+        stale_version = """case "$*" in
+  *"org.tm2119.PowerProfile.GetUiVersion"*) echo "('1',)"; exit 0 ;;
+  *"org.tm2119.PowerProfile.GetFocusedWindowState"*) echo "(false, 0, '')"; exit 0 ;;
+  *"org.tm2119.PowerProfile.ShowProfile"*) exit 0 ;;
+  *"introspect"*) echo "interface org.tm2119.PowerProfile { method GetFocusedWindowState(); method GetUiVersion(); }"; exit 0 ;;
+esac
+exit 1
+"""
+        result, _files, _commands, gdbus_calls, _siblings = self._run_install_script(
+            gdbus_body=stale_version,
+            glib_compile_body=(
+                "#!/bin/sh\n"
+                'printf "compiled" > "$1/gschemas.compiled"\n'
+                "exit 0\n"
+            ),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("log out and back in", result.stdout.lower())
+        self.assertIn("GetUiVersion", result.stdout)
+        self.assertIn("org.tm2119.PowerProfile.GetUiVersion", gdbus_calls)
+
+        missing_sensor = """case "$*" in
+  *"org.tm2119.PowerProfile.GetUiVersion"*) echo "('2',)"; exit 0 ;;
+  *"org.tm2119.PowerProfile.GetFocusedWindowState"*) echo "(false, 0, '')"; exit 0 ;;
+  *"org.tm2119.PowerProfile.ShowProfile"*) exit 0 ;;
+  *"introspect"*) echo "interface org.tm2119.PowerProfile { method GetUiVersion(); }"; exit 0 ;;
+esac
+exit 1
+"""
+        result, _files, _commands, _gdbus, _siblings = self._run_install_script(
+            gdbus_body=missing_sensor,
+            glib_compile_body=(
+                "#!/bin/sh\n"
+                'printf "compiled" > "$1/gschemas.compiled"\n'
+                "exit 0\n"
+            ),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("log out and back in", result.stdout.lower())
+        self.assertIn("GetFocusedWindowState", result.stdout)
+
 class UninstallScriptHarness(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -1207,7 +1410,12 @@ class InstallScriptHarness(unittest.TestCase):
         self._fake_logger("depmod")
         self._fake_logger("systemctl")
         self._fake_logger("busctl")
-        self._fake_logger("runuser")
+        _write_executable(
+            self.bin / "runuser",
+            "#!/bin/sh\n"
+            f'{{ printf "runuser"; for arg in "$@"; do printf " [%s]" "$arg"; done; printf "\\n"; }} >> "{self.command_log}"\n'
+            'exit "${FAKE_RUNUSER_RC:-0}"\n',
+        )
         _write_executable(
             self.bin / "powerprofilesctl",
             "#!/bin/sh\n"
@@ -1253,8 +1461,11 @@ class InstallScriptHarness(unittest.TestCase):
             ROOT / "scripts/tm2119-acpi-provision.sh",
             self.repo / "scripts/tm2119-acpi-provision.sh",
         )
+        _write_executable(
+            self.repo / "scripts/install-power-osd.sh",
+            "#!/bin/sh\nexit \"${FAKE_OSD_RC:-0}\"\n",
+        )
         for name in (
-            "install-power-osd.sh",
             "build-install-power-profiles-daemon.sh",
             "provision-fixed-radv.sh",
             "tm2119-cu-fix.sh",
@@ -1442,6 +1653,20 @@ class InstallScriptHarness(unittest.TestCase):
         self.assertNotIn("dkms [install] [-m] [tm2119_acpi_call]", log)
         self.assertTrue((self.source_dir / "dkms.conf").is_file())
         self.assertTrue(self.provision_helper.is_file())
+
+
+    def test_osd_install_failure_warns_and_still_restarts_service(self):
+        result = self.run_install(FAKE_RUNUSER_RC=7)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Warning:", result.stderr)
+        self.assertIn("extension installation failed", result.stderr)
+        log = self.command_log.read_text()
+        self.assertIn("runuser [-u] [deskuser]", log)
+        self.assertIn("scripts/install-power-osd.sh", log)
+        self.assertIn(
+            "systemctl [reenable] [tm2119-power-profile.service]", log)
+        self.assertIn(
+            "systemctl [restart] [tm2119-power-profile.service]", log)
 
 
 if __name__ == "__main__":

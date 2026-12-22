@@ -33,6 +33,44 @@ systemctl status tm2119-power-profile.service
 journalctl -u tm2119-power-profile.service
 ```
 
+## Top-bar power indicator and popup
+
+The `xiaomi-power-osd@mhe10` extension shows a panel button in the top bar whose
+symbolic icon reflects the current effective profile (`power-saver`, `balanced`,
+or `performance`). It updates automatically from the daemon every 2 seconds and
+immediately when the popup opens or a control changes, so Fn+K, GNOME Quick
+Settings, CLI, and popup changes are all reflected without reloading the extension.
+If the daemon is unreachable the button stays present with a warning icon and the
+popup shows the error instead of guessing a profile.
+
+Click the icon to open the compact popup:
+
+- The status header summarizes the effective profile, power source/battery
+  percentage, Optimizulina active/fullscreen state, and fullscreen-scaling state.
+  Open its submenu to see base profile, active policy source, automatic-policy
+  state, low-battery state, PPD holds, scaling error, and any error row.
+- **Power Saver**, **Balanced**, and **Performance** pills record a manual profile
+  selection through `SelectProfile`. The highlighted pill follows the daemon's
+  effective profile after the next status refresh; during an AC game hold or
+  low-battery override the effective profile can therefore differ from the base
+  profile.
+- **Automatic power policy** toggles `automatic_policy`; **Fullscreen fractional
+  scaling** toggles `game_disable_fractional_scaling`. Each switch saves only its
+  own policy key through the daemon's `SetPolicy` method. While a change is
+  pending, the affected control ignores input and polls do not overwrite it; a
+  rejected or unauthorized request shows an inline error, reloads the daemon's accepted
+  state, and clears the error on the next successful refresh or menu open.
+- **Refresh** reloads policy and status; **All settings** opens the full
+  preferences window with low-battery and 60 Hz refresh options.
+
+The popup uses the same desktop-user polkit authorization as the preferences window
+and CLI; it does not launch `sudo` or `pkexec`. Toggling fullscreen scaling only
+changes policy — the daemon performs display writes and preserves HDR/color mode
+and RGB range when applying or restoring scale `1`. Top-bar box/position are
+configured under **Appearance** in the preferences window and reposition the
+indicator without restarting GNOME Shell (see
+[`configuration.md`](configuration.md#top-bar-placement-settings)).
+
 ## Automatic policy and manual selections
 
 With automatic policy enabled, the daemon applies `ac_profile` while on line power

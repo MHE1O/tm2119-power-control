@@ -19,7 +19,7 @@ in both directions. The gaming-purpose layer is classified in
 | --- | --- | --- |
 | Power-policy daemon and CLI | `power/tm2119_power/`, `scripts/tm2119-power-profile` | Event-driven policy engine, PPD/UPower/ACPI integration, side effects, D-Bus API, CLI |
 | Optimizulina detector | `power/optimizulina.py` | Canonical shared game set, Steam marker/fallback rules, launcher/Wine/Proton detection, PID/UID helpers, shared detection settings |
-| OSD extension and settings UI | `gnome-extension/xiaomi-power-osd@mhe10/` | Native GNOME Shell OSD (`ShowProfile`, `ShowWarning`), focused-window sensor (`GetFocusedWindowState`), and `prefs.js` settings UI |
+| OSD extension, top-bar UI, and settings UI | `gnome-extension/xiaomi-power-osd@mhe10/` | Native GNOME Shell OSD (`ShowProfile`, `ShowWarning`), focused-window sensor (`GetFocusedWindowState`), UI capability probe (`GetUiVersion`), top-bar indicator/popup (`indicator.js`, `stylesheet.css`), extension-local placement schema, and `prefs.js` settings UI |
 | Installer/uninstaller | `install.sh`, `uninstall.sh`, `scripts/` | Dependency setup, PPD build, fixed RADV provisioning, ACPI/DKMS provisioning, conflict migration, service wiring |
 | ACPI sources | `acpi/`, `acpi-call/`, `modules-load/` | Runtime SSDT source and bundled `acpi_call` kernel module source |
 | PPD patch | `patches/power-profiles-daemon-tm2119.patch` | TM2119 restrictions and `SetActionEnabled` support for the pinned PPD build |
@@ -109,8 +109,19 @@ PPD synchronization mechanics.
   `/usr/local/bin/tm2119-acpi-provision`; service-start `acpi_call` recovery.
 - `scripts/tm2119-power-profile`: installed CLI wrapper that sets `PYTHONPATH` and
   `TM2119_AML` and invokes `python3 -m tm2119_power`.
-- `scripts/install-power-osd.sh`: copies and enables the OSD extension as the
-  desktop user.
+- `scripts/install-power-osd.sh`: stages the extension in a temporary sibling
+  directory as the desktop user, compiles its GSettings schema with
+  `glib-compile-schemas`, swaps it into place only on success while preserving the
+  previous extension on failure, enables it, and probes `GetFocusedWindowState` and
+  `GetUiVersion` to warn when a logout/login is needed. `install.sh` treats its
+  failure as non-fatal so the policy service still restarts.
+- `gnome-extension/xiaomi-power-osd@mhe10/`: `extension.js` owns the session
+  D-Bus OSD/sensor object (`ShowProfile`, `ShowWarning`, `GetFocusedWindowState`,
+  `GetUiVersion`); `indicator.js` owns the top-bar panel button, compact popup,
+  placement handling, and 2-second async `org.tm2119.PowerPolicy` status/policy
+  polling; `stylesheet.css` holds scoped `tm2119-power-*` styles; `schemas/`
+  defines the extension-local GSettings schema for `panel-box`/`panel-position`;
+  `prefs.js` contains the full policy and Appearance settings UI.
 - `systemd/tm2119-power-profile.service`: service unit with `ExecStartPre` helpers;
   ordered after and wanting `power-profiles-daemon.service`, pulled by
   `graphical.target`.
@@ -149,16 +160,35 @@ Detailed signal, hotkey, and PPD mechanics are in
 [`radv-cu-fix.md`](radv-cu-fix.md). Installation paths and state are in
 [`install-and-state.md`](install-and-state.md).
 
-## Native OSD and settings
+## Native OSD, top-bar UI, and settings
 
 The `xiaomi-power-osd@mhe10` extension exports
-`org.tm2119.PowerProfile.ShowProfile(profile, source)` and
-`ShowWarning(title, body)` on the GNOME Shell session bus, plus
-`GetFocusedWindowState` returning `(fullscreen, pid, wm_class)` from the focused
-Shell window for the daemon's fullscreen sensor. It uses
-`osdWindowManager.showOne()` on newer Shell releases and
-`osdWindowManager.show()` on GNOME 45–48. `prefs.js` talks only to the daemon's
-system D-Bus API; it never writes root-owned files directly.
+`org.tm2119.PowerProfile.ShowProfile(profile, source)`,
+`ShowWarning(title, body)`, `GetFocusedWindowState` returning
+`(fullscreen, pid, wm_class)`, and `GetUiVersion` returning `"2"` on the GNOME
+Shell session bus. It uses `osdWindowManager.showOne()` on newer Shell releases
+and `osdWindowManager.show()` on GNOME 45–48. `extension.js` exports the D-Bus
+object before starting `indicator.js` and isolates top-bar/settings startup
+failures so OSD, sensor, and `GetUiVersion` methods stay available even if the
+schema or indicator cannot initialize.
+
+`indicator.js` adds a `PanelMenu.Button` whose symbolic icon tracks the effective
+profile (`power-saver`, `balanced`, `performance`), with neutral/unknown and
+warning/unavailable fallbacks. Its compact popup contains a status
+`PopupSubMenuMenuItem` updated in place, three profile pills calling
+`SelectProfile`, `PopupSwitchMenuItem` rows for `automatic_policy` and
+`game_disable_fractional_scaling` sending partial `SetPolicy` updates, and Refresh
+and All settings actions. Reads and writes use asynchronous
+`org.tm2119.PowerPolicy` system D-Bus calls with a 2-second poll, in-flight guard,
+cancellation, pending-mutation shielding, and inline error reporting. The module
+never performs display writes or desktop notifications. Placement comes from the
+extension-local GSettings schema `org.gnome.shell.extensions.xiaomi-power-osd`
+(`panel-box`, `panel-position`), edited under Appearance in `prefs.js`; changes
+rebuild the panel button after the close delay while keeping the schema values in
+the user's dconf.
+
+`prefs.js` talks only to the daemon's system D-Bus API plus the extension-local
+placement schema; it never writes root-owned files directly.
 
 ## Capability-to-spec map
 
@@ -166,7 +196,8 @@ system D-Bus API; it never writes root-owned files directly.
 | --- | --- | --- |
 | `openspec/specs/activity-power-policy/spec.md` | Power-source selection, manual precedence/persistence, game and performance-app activity, low-battery rules, PPD holds, inhibition, managed side effects, settings UI, status, event sync | `policy.py`, `daemon.py`, `daemon_runtime.py`, `activity.py`, `inhibit.py`, `side_effects.py`, `adapters.py`, `dbus_api.py`, `config.py`, extension |
 | `openspec/specs/optimizulina/spec.md` | Unified game set/state, fullscreen sensor, scaling control, shared dmem detection | `optimizulina.py`, `activity.py`, `fullscreen_sensor.py`, `display_layout.py`, `display_scaling.py`, `daemon.py`, `dmem-priority/`, extension |
-| `openspec/specs/power-policy-installation/spec.md` | Install/migration/uninstall, conflict restoration, extension bridge, ACPI/DKMS provisioning, fixed-RADV provisioning and retirement | `install.sh`, `uninstall.sh`, `scripts/common.sh`, `scripts/provision-fixed-radv.sh`, `migration.py`, `systemd/` |
+| `openspec/specs/power-policy-installation/spec.md` | Install/migration/uninstall, conflict restoration, extension bridge, extension schema staging/compilation and failure preservation, ACPI/DKMS provisioning, fixed-RADV provisioning and retirement | `install.sh`, `uninstall.sh`, `scripts/common.sh`, `scripts/install-power-osd.sh`, `scripts/provision-fixed-radv.sh`, `migration.py`, `systemd/` |
+| `openspec/changes/top-bar-power-ui/specs/power-policy-ui/spec.md` (active change; archived as `openspec/specs/power-policy-ui/spec.md`) | Top-bar effective-profile indicator, popup status header/details, profile pills and policy switches, pending/error behavior, placement settings, `GetUiVersion` advertisement, D-Bus authorization, scaling/HDR boundary | `gnome-extension/xiaomi-power-osd@mhe10/{extension.js,indicator.js,stylesheet.css,prefs.js,metadata.json,schemas/*}` |
 | `openspec/specs/power-profile-sync/spec.md` | Fn+K/EC STNM synchronization and OSD behavior | `system.py`, `cli.py`, `acpi_events.py`, `daemon.py` |
 | `openspec/specs/radv-cu-fix/spec.md` | `tm2119-cu-fix` check/fix/restore, per-path hash verification, legacy retirement | `scripts/tm2119-cu-fix.sh`, `scripts/provision-fixed-radv.sh` |
 
