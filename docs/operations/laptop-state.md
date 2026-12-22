@@ -97,9 +97,15 @@ Live power-control observations after the 2026-12-22 deployment:
 | `/usr/local/lib/tm2119-power/tm2119_power/` | installed package; `display_layout.py` `5af1537a…` (matches repo HDR fix) |
 | `/usr/local/lib/tm2119-power/optimizulina.py` | `d7867bbc470e63fdef3a7d3e47aad795f0ebc2fd5a9dd6f8347c16cc61f5a0ed` |
 | `~/.local/share/gnome-shell/extensions/xiaomi-power-osd@mhe10/` | `extension.js` `11dbd258…`, `indicator.js` `ead7fc43…`, `prefs.js` `57d90fbd…`, `metadata.json` `e5f0e877…`, `stylesheet.css` `6c9ece54…`, schema XML `92aa2696…`, compiled schema `998b8095…`; Shell reload pending logout/login |
-| `/etc/tm2119-power/policy.conf` | 701 bytes, `101b2be1…` (preserved) |
-| `/run/tm2119-power/state.json` | live policy snapshot; automatic AC `balanced`, Optimizulina inactive, scaling policy enabled but inactive |
-| `/var/lib/tm2119-power/` | state dir (recovery/conflict/runtime state; preserved) |
+| `/etc/tm2119-power/policy.conf` | 702 bytes, `ddff75b5…`; `usb_autosuspend_enabled = false` (was 701 bytes/`101b2be1…` at install) |
+| `/run/tm2119-power/state.json` | live policy snapshot; automatic AC `balanced`, Optimizulina inactive, scaling policy enabled but inactive, USB autosuspend disabled with no active devices |
+| `/var/lib/tm2119-power/` | state dir (recovery/conflict/runtime state; preserved; no saved USB entries) |
+
+Later on 2026-12-22, the user requested disabling USB efficiency so battery USB
+power control behaves as on AC. `SetPolicy` persisted
+`usb_autosuspend_enabled = false`; `GetStatus` reports
+`side_effects.usb.enabled = false` and `active_devices = {}`, and no saved USB
+restore entries remain in `runtime-state.json`.
 
 ## dmem-priority deployment (2026-12-20)
 
