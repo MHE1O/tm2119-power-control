@@ -17,6 +17,41 @@ management), [`../../dmem-priority/README.md`](../../dmem-priority/README.md)
 [`../maintenance/rollout-and-rollback.md`](../maintenance/rollout-and-rollback.md)
 (deployment and rollback).
 
+## Mesa RADV update and recovery (2026-12-28)
+
+A routine Nobara update replaced `mesa-vulkan-drivers-git`
+`27.0.0-5.git.20261209.d3d6efe.fc44` with
+`27.0.0-6.git.20261222.6be795d.fc44` for both `x86_64` and `i686`. Both installed
+RADV driver files changed while `/var/lib/tm2119-power/fixed-radv.manifest` still
+held the previous build's hashes. The 64-bit driver passed the live fixed-behavior
+probe, but the 32-bit driver was treated as unverified by the old helper and its
+legacy payload was already retired, so `tm2119-cu-fix fix` exited non-zero, the
+strict service `ExecStartPre` failed, and `tm2119-power-profile.service` entered a
+restart loop with `org.tm2119.PowerPolicy` unavailable.
+
+Immediate live recovery confirmed the package identity and integrity of both files
+and refreshed the fixed-driver manifest to the 27.0.0-6 hashes; the service was
+restarted and is `enabled`/`active`. Current fixed-driver state:
+
+| Path | SHA-256 |
+| --- | --- |
+| `/usr/lib64/libvulkan_radeon.so` | `454e70e2dbece54d9a4ad500bd0ac09554c1153f822a5ac049da3c173f217dee` |
+| `/usr/lib/libvulkan_radeon.so` | `94ab766a64427d351857d8c9b380177b3338d00c9b4c08c5fe8abdcf64901286` |
+
+`/var/lib/tm2119-power/fixed-radv.manifest` records those two hashes. The
+`radv-update-resilience` change (archived as
+`openspec/changes/archive/2026-12-28-radv-update-resilience`) added package-sibling
+verification, atomic manifest refresh in `fix`, and a non-fatal service
+`ExecStartPre`. An approved `./install.sh` run on 2026-12-28 deployed the updated
+helper and shared helpers: installed `/usr/local/bin/tm2119-cu-fix` SHA-256
+`d38bb92d5ff0be7895e5aaeca8ff870bdc765839524bbaa2d381d08eeeb40ee1` and
+`/usr/local/lib/tm2119-power/common.sh` SHA-256
+`6957259aa6cdf2e0306b5637e34549cd068e9cd846bbc4829618ba260edd1cf6` match the
+repository copies, and `/etc/systemd/system/tm2119-power-profile.service` has
+`ExecStartPre=-/usr/local/bin/tm2119-cu-fix fix`. `tm2119-cu-fix check` reports both
+drivers healthy, and `tm2119-power-profile` is enabled/active and owns
+`org.tm2119.PowerPolicy`.
+
 ## Services and current policy
 
 | Service | `is-enabled` | `is-active` |

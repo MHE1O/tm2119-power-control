@@ -1,7 +1,8 @@
 # Rembrandt RADV correction
 
 This page describes the TM2119 Rembrandt RADV issue, the fixed-distribution driver
-provisioning flow, per-path hash verification, and legacy artifact retirement.
+provisioning flow, per-path verification (recorded hashes, live probe, and
+package-sibling evidence), manifest refresh, and legacy artifact retirement.
 Operator steps are in [`../user/installation.md`](../user/installation.md) and
 recovery commands are in [`../user/troubleshooting.md`](../user/troubleshooting.md).
 
@@ -45,10 +46,13 @@ Fedora/Nobara (`dnf`), and Debian/Ubuntu (`apt-get`). It never performs an impli
 full-system upgrade and never downloads or compiles Mesa from source; the historical
 custom source-build flow is gone.
 
-`install.sh` then installs `tm2119-cu-fix` from the repository script
-(`scripts/tm2119-cu-fix.sh` to `/usr/local/bin/tm2119-cu-fix`), runs
+`install.sh` installs shared package helpers to
+`/usr/local/lib/tm2119-power/common.sh` and `tm2119-cu-fix` from the repository
+script (`scripts/tm2119-cu-fix.sh` to `/usr/local/bin/tm2119-cu-fix`), runs
 `tm2119-cu-fix fix` to verify every installed driver path, and records each verified
-fixed driver SHA-256 in `/var/lib/tm2119-power/fixed-radv.manifest`.
+fixed driver SHA-256 in `/var/lib/tm2119-power/fixed-radv.manifest`. Both
+`scripts/provision-fixed-radv.sh` and `scripts/tm2119-cu-fix.sh` reuse the package
+ownership/identity/integrity helpers in `scripts/common.sh`.
 
 ## Per-path classification and hashes
 
@@ -59,22 +63,41 @@ Each installed driver path is classified independently:
   `/usr/lib/i386-linux-gnu/` `libvulkan_radeon.so`). Installed paths that exist are
   examined; absent paths are skipped.
 - Verified upstream-fixed hashes (SHA-256) are recorded per path in
-  `/var/lib/tm2119-power/fixed-radv.manifest`; the 64-bit path can also be proven fixed
-  by live `vulkaninfo` evidence, while the 32-bit path relies on its recorded verified
-  hash because `vulkaninfo` is only available as a 64-bit binary on this toolchain.
+  `/var/lib/tm2119-power/fixed-radv.manifest`. The 64-bit path can also be proven fixed
+  by live `vulkaninfo` evidence (`min_good_cu_per_sa` equal to the populated SA CU
+  count).
+- The 32-bit path is accepted as upstream-fixed without a matching recorded hash only
+  by package-sibling evidence: the active 64-bit path passes the live fixed-behavior
+  probe, both installed paths are owned by installed distribution packages from the
+  same package build/source, both files match their package payload metadata, and the
+  32-bit path is not being handled as a legacy patched payload. Identity checks are
+  RPM name + EVR + `SOURCERPM` with package file digests, Debian source package +
+  source version + matching binary version with `dpkg --verify`, and pacman paired
+  package version + build date with `pacman -Qkk`. Missing, incomplete, mismatched, or
+  modified package metadata is rejected rather than guessed; package tools are queried
+  locally without network access.
+- `tm2119-cu-fix fix` atomically records or refreshes hashes for verified fixed paths
+  (dynamically proven 64-bit and package-sibling-verified 32-bit) in
+  `/var/lib/tm2119-power/fixed-radv.manifest`, so a distribution Mesa update self-heals
+  without reinstalling. `check` and `restore` are read-only; a manifest write failure
+  makes `fix` exit non-zero.
 - Legacy custom-patched drivers are recognized by hash only while migration is
   pending. The legacy manifest `tm2119-cu-fix.manifest` is stored next to the stock
   backup directory (`/var/lib/tm2119-power/backup/`), with backups
   `libvulkan_radeon.so.stock` (64-bit) and `libvulkan_radeon.so.stock.i686` (32-bit);
   the custom payloads lived under `/usr/local/lib/tm2119-power/mesa/`.
-- A future driver hash that is neither recorded fixed nor dynamically proven fixed is
-  treated as unverified rather than silently accepted or overwritten.
+- A future driver hash that is neither recorded fixed, dynamically proven fixed, nor
+  package-sibling verified is treated as unverified rather than silently accepted or
+  overwritten.
 
 ## Helper commands and service wiring
 
-`systemd/tm2119-power-profile.service` runs `ExecStartPre=/usr/local/bin/tm2119-cu-fix
-fix` before the daemon. A non-zero exit prevents silent service startup on an
-affected system and the journal shows the unhealthy path. All installed driver paths
+`systemd/tm2119-power-profile.service` runs
+`ExecStartPre=-/usr/local/bin/tm2119-cu-fix fix` before the daemon. The helper still
+runs and writes its diagnostics (including the unhealthy path or missing payload) to
+the service journal, but systemd ignores a non-zero exit so the power-policy daemon
+starts even when RADV verification fails. `install.sh` keeps its own fatal direct
+`tm2119-cu-fix fix` verification during installation. All installed driver paths
 verified upstream-fixed allow startup without a custom payload.
 
 The supported commands are `tm2119-cu-fix check`, `tm2119-cu-fix fix`,
@@ -85,13 +108,15 @@ The supported commands are `tm2119-cu-fix check`, `tm2119-cu-fix fix`,
   fails when the affected topology has any unfixed/unverified path or missing required
   payload. A configured nonexistent driver path is reported as not found and exits
   non-zero.
-- `tm2119-cu-fix fix` leaves verified fixed paths untouched, still installs a legacy
-  payload only for a path whose migration is incomplete, and exits non-zero if any
-  installed path remains unfixed/unverified or skipped. It backs up stock before
-  replacing a legacy path, preserves the original stock backup when upgrading a
-  recorded patched build, and refuses unknown driver states without overwriting the
-  backup.
-- `tm2119-cu-fix restore` leaves verified fixed drivers untouched even when an old
+- `tm2119-cu-fix fix` leaves verified fixed paths untouched, atomically records or
+  refreshes their hashes in `fixed-radv.manifest`, still installs a legacy payload
+  only for a path whose migration is incomplete, and exits non-zero if any installed
+  path remains unfixed/unverified or skipped or the manifest cannot be written. It
+  backs up stock before replacing a legacy path, preserves the original stock backup
+  when upgrading a recorded patched build, and refuses unknown driver states without
+  overwriting the backup.
+- `tm2119-cu-fix restore` leaves verified fixed drivers untouched whether verified by
+  dynamic evidence, recorded hash, or package-sibling evidence, even when an old
   pre-fix backup exists, and applies hash-verified legacy rollback semantics per
   remaining legacy path (equal to backup = stock in place; matching current or
   recorded patched payload with differing backup = rollback verified by hash; missing
@@ -124,5 +149,6 @@ The RADV helper and provisioning tests use test-only environment overrides to po
 driver scans, manifests, probes, and package operations at sandbox fixtures:
 `TM2119_RADV_DRIVER_PATHS`, `TM2119_RADV_DRIVER`, `TM2119_RADV_FIXED_MANIFEST`,
 `TM2119_VULKANINFO`, and `TM2119_PACKAGE_MANAGER` (plus related fixture overrides
-listed in [`../maintenance/testing.md`](../maintenance/testing.md)). They are not
-needed for normal installs.
+listed in [`../maintenance/testing.md`](../maintenance/testing.md)). Package-sibling
+tests use stubbed `rpm`/`dpkg`/`dpkg-query`/`pacman` commands first on `PATH`. These
+overrides are not needed for normal installs.

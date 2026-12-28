@@ -31,10 +31,14 @@ and the helper scripts. For preflight and rollback steps, see
    directories).
 6. Replaces the Python package under `/usr/local/lib/tm2119-power/tm2119_power/`,
    installs the canonical Optimizulina detector copy at
-   `/usr/local/lib/tm2119-power/optimizulina.py`, and installs the AML, CLI,
+   `/usr/local/lib/tm2119-power/optimizulina.py`, installs shared distro/package
+   helpers at `/usr/local/lib/tm2119-power/common.sh`, and installs the AML, CLI,
    `tm2119-acpi-provision`, and `tm2119-cu-fix`.
 7. Runs `/usr/local/bin/tm2119-cu-fix fix` (with `VK_ICD_FILENAMES`/`VK_DRIVER_FILES`
-   unset) to verify every installed RADV path and retire legacy artifacts.
+   unset) to verify every installed RADV path, refresh verified fixed-driver hashes in
+   `/var/lib/tm2119-power/fixed-radv.manifest`, and retire legacy artifacts. This
+   direct installer invocation remains fatal on failure; the installed service's
+   pre-start RADV hook is non-fatal (see below).
 8. Installs the modules-load file, service unit, PPD drop-in, D-Bus policy, polkit
    action, desktop-user-scoped polkit rule (substituting the desktop user), and
    records the desktop username in `/etc/tm2119-power/desktop-user`.
@@ -122,9 +126,10 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | `power/tm2119_power/*.py` | `/usr/local/lib/tm2119-power/tm2119_power/*.py` | Directory replaced on install; removed on successful uninstall |
 | `power/optimizulina.py` | `/usr/local/lib/tm2119-power/optimizulina.py` | Canonical shared Optimizulina detector; standard library only; removed with `/usr/local/lib/tm2119-power` on successful uninstall |
 | `scripts/tm2119-power-profile` | `/usr/local/bin/tm2119-power-profile` | CLI wrapper |
+| `scripts/common.sh` | `/usr/local/lib/tm2119-power/common.sh` | Shared distro, desktop-user, package ownership/identity/integrity, DKMS, and `acpi_call` provider helpers |
 | `scripts/tm2119-acpi-provision.sh` | `/usr/local/bin/tm2119-acpi-provision` | Service-start ACPI helper |
-| `scripts/tm2119-cu-fix.sh` | `/usr/local/bin/tm2119-cu-fix` | RADV helper |
-| `systemd/tm2119-power-profile.service` | `/etc/systemd/system/tm2119-power-profile.service` | Unit |
+| `scripts/tm2119-cu-fix.sh` | `/usr/local/bin/tm2119-cu-fix` | RADV helper; sources the installed shared `common.sh` |
+| `systemd/tm2119-power-profile.service` | `/etc/systemd/system/tm2119-power-profile.service` | Unit; `tm2119-cu-fix fix` pre-start hook runs non-fatal (`-` prefix) so RADV failures are journaled without blocking the daemon |
 | `systemd/power-profiles-daemon.tm2119.conf` | `/etc/systemd/system/power-profiles-daemon.service.d/90-tm2119-boost.conf` | PPD drop-in |
 | `systemd/org.tm2119.PowerPolicy.conf` | `/etc/dbus-1/system.d/org.tm2119.PowerPolicy.conf` | System bus policy |
 | `systemd/org.tm2119.power-policy.policy` | `/usr/share/polkit-1/actions/org.tm2119.power-policy.policy` | Polkit action |
@@ -151,7 +156,7 @@ retry. A repeated uninstall is idempotent and tolerates already-absent items.
 | `/var/lib/tm2119-power/conflict-state.json` | migration | Recorded once; restored and removed after successful uninstall |
 | `/var/lib/tm2119-power/runtime-state.json` | daemon / side effects | Saved side-effect originals and state (including `fullscreen_scaling` prior scale); restored and removed after successful uninstall |
 | `/var/lib/tm2119-power/acpi-call-modules` (legacy `acpi-call-module`) | `install.sh` / `uninstall.sh` | Recorded legacy module paths when found; removed with state dir on successful uninstall |
-| `/var/lib/tm2119-power/fixed-radv.manifest` | `provision-fixed-radv.sh` / `tm2119-cu-fix` | Per-path verified fixed SHA-256 hashes; overwritten by provisioning; removed with state dir on successful uninstall |
+| `/var/lib/tm2119-power/fixed-radv.manifest` | `provision-fixed-radv.sh` / `tm2119-cu-fix` | Per-path verified fixed SHA-256 hashes; overwritten by provisioning and atomically refreshed by `fix` after Mesa updates (including package-sibling verification); read-only for `check`/`restore`; removed with state dir on successful uninstall |
 | `/var/lib/tm2119-power/backup/` (incl. legacy `tm2119-cu-fix.manifest`) | `tm2119-cu-fix` | Legacy pre-fix stock backups/patched hashes; retired after every path is verified fixed or on uninstall |
 | `/usr/local/lib/tm2119-power/mesa/` | legacy RADV payload | Retired after every path is verified fixed or on uninstall |
 | `/etc/environment.d/90-tm2119-radv.conf`, `/etc/profile.d/tm2119-radv.sh`, `/usr/local/share/vulkan/icd.d/tm2119_radeon_icd.x86_64.json` | legacy RADV overrides | Retired after every path is verified fixed or on uninstall |

@@ -96,15 +96,18 @@ PPD synchronization mechanics.
 
 ## Shell and system files
 
-- `scripts/common.sh`: shared distro, desktop-user, DKMS, and `acpi_call` provider
-  helpers (sourced, not executed).
+- `scripts/common.sh`: shared distro, desktop-user, package
+  ownership/build-identity/integrity, DKMS, and `acpi_call` provider helpers
+  (sourced, not executed; installed at `/usr/local/lib/tm2119-power/common.sh` for
+  `tm2119-cu-fix`).
 - `scripts/build-install-power-profiles-daemon.sh`: clones/builds the pinned
   `power-profiles-daemon` source and installs `/usr/local/libexec/power-profiles-daemon-tm2119`.
 - `scripts/provision-fixed-radv.sh`: detects Rembrandt RADV state, sandbox-verifies
   fixed distribution candidates, provisions packages per architecture, and records
   per-path hashes.
 - `scripts/tm2119-cu-fix.sh`: installed as `/usr/local/bin/tm2119-cu-fix`; per-path
-  check/fix/restore/retire-legacy helper.
+  check/fix/restore/retire-legacy helper using live-probe, recorded-hash, and
+  package-sibling evidence, with atomic fixed-manifest refresh in `fix`.
 - `scripts/tm2119-acpi-provision.sh`: installed as
   `/usr/local/bin/tm2119-acpi-provision`; service-start `acpi_call` recovery.
 - `scripts/tm2119-power-profile`: installed CLI wrapper that sets `PYTHONPATH` and

@@ -150,7 +150,7 @@ The installer SHALL include the package providing `glib-compile-schemas`, compil
 
 ### Requirement: Update and upgrade resilience
 
-Re-running `install.sh`, reinstalling the project, or upgrading related packages SHALL preserve existing TM2119 policy settings and original recorded conflict/action states. Masks, configuration, drop-ins, and extension settings SHALL live in persistent locations not replaced by package upgrades. On service start and after PPD/package restarts, the daemon SHALL reassert `amdgpu_dpm` and managed side effects according to master/action-toggle state.
+Re-running `install.sh`, reinstalling, or upgrading packages SHALL preserve TM2119 policy settings and recorded conflict/action states. Masks, configuration, drop-ins, and extension settings SHALL use persistent locations not replaced by package upgrades. On service start and after PPD/package restarts, the daemon SHALL reassert `amdgpu_dpm` and managed side effects. Mesa RADV updates SHALL refresh fixed-driver hashes at startup, and RADV failure SHALL NOT block daemon startup.
 
 #### Scenario: Reinstall preserves user policy and original records
 
@@ -171,6 +171,16 @@ Re-running `install.sh`, reinstalling the project, or upgrading related packages
 
 - **WHEN** the base `xray-failover.timer` is updated and the laptop is on battery
 - **THEN** the persisted TM2119 timer override limits the timer to the configured battery interval on the next reconcile
+
+#### Scenario: Mesa package update refreshes RADV verification without reinstall
+
+- **WHEN** a system update installs a newer fixed Mesa RADV package for both installed 64-bit and i686 architectures and `tm2119-power-profile` starts without rerunning `install.sh`
+- **THEN** `tm2119-cu-fix fix` verifies the updated package drivers, refreshes `/var/lib/tm2119-power/fixed-radv.manifest`, and the power-policy daemon starts
+
+#### Scenario: RADV verification failure does not stop power policy
+
+- **WHEN** `tm2119-power-profile` starts on an affected system with an unfixed or unverifiable RADV driver and `tm2119-cu-fix fix` exits non-zero
+- **THEN** the power-policy daemon still starts and the service journal records the RADV failure
 
 ### Requirement: Uninstaller restores prior conflict and managed state
 

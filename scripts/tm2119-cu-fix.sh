@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -r "$SCRIPT_DIR/../scripts/common.sh" ]; then
+    # shellcheck source=scripts/common.sh
+    source "$SCRIPT_DIR/../scripts/common.sh"
+elif [ -r "$SCRIPT_DIR/../lib/tm2119-power/common.sh" ]; then
+    source "$SCRIPT_DIR/../lib/tm2119-power/common.sh"
+elif [ -r "$SCRIPT_DIR/common.sh" ]; then
+    source "$SCRIPT_DIR/common.sh"
+else
+    echo "tm2119-cu-fix: shared helper common.sh not found" >&2
+    exit 2
+fi
+
 VULKANINFO="${TM2119_VULKANINFO:-vulkaninfo}"
 PATCHED_DIR="${TM2119_RADV_PATCHED_DIR:-/usr/local/lib/tm2119-power/mesa}"
 BACKUP_DIR="${TM2119_RADV_BACKUP_DIR:-/var/lib/tm2119-power/backup}"
@@ -112,6 +125,42 @@ fixed_manifest_lookup() {
     printf '%s\n' "$found"
 }
 
+fixed_manifest_record() {
+    local driver="$1" hash="$2" dir tmp path old_hash
+    dir="$(dirname "$FIXED_MANIFEST")"
+    install -d "$dir" || return 1
+    tmp="$(mktemp "$dir/.fixed-radv-manifest.XXXXXX")" || return 1
+    if [ -f "$FIXED_MANIFEST" ]; then
+        while IFS=$'\t' read -r path old_hash; do
+            [ -n "$path" ] || continue
+            [ -n "$old_hash" ] || continue
+            [ "$path" = "$driver" ] && continue
+            printf '%s\t%s\n' "$path" "$old_hash" >> "$tmp" || {
+                rm -f "$tmp"
+                return 1
+            }
+        done <"$FIXED_MANIFEST"
+    fi
+    printf '%s\t%s\n' "$driver" "$hash" >> "$tmp" || {
+        rm -f "$tmp"
+        return 1
+    }
+    chmod 0644 "$tmp" 2>/dev/null || true
+    if ! mv -f "$tmp" "$FIXED_MANIFEST"; then
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+refresh_fixed_manifest() {
+    local driver="$1" current
+    current="$(file_hash "$driver")"
+    if [ "$(fixed_manifest_lookup "$driver")" = "$current" ]; then
+        return 0
+    fi
+    fixed_manifest_record "$driver" "$current"
+}
+
 # An explicitly configured driver that does not exist is "not found", not
 # "unpatched": report it before any topology/payload logic can mask that.
 explicit_driver_missing() {
@@ -168,11 +217,53 @@ active_driver_fixed() {
         [ "$MIN_GOOD_CU" -eq "$MAX_POPULATED_CU" ]
 }
 
+ENTRY_DRIVER=()
+ENTRY_PATCHED=()
+ENTRY_BACKUP=()
+ENTRY_ARCH=()
+
+collect_driver_entries() {
+    local driver patched backup arch
+    ENTRY_DRIVER=()
+    ENTRY_PATCHED=()
+    ENTRY_BACKUP=()
+    ENTRY_ARCH=()
+    while IFS='|' read -r driver patched backup arch; do
+        ENTRY_DRIVER+=("$driver")
+        ENTRY_PATCHED+=("$patched")
+        ENTRY_BACKUP+=("$backup")
+        ENTRY_ARCH+=("$arch")
+    done < <(driver_entries)
+}
+
+# A 32-bit driver is accepted without a manifest hash only when it is an
+# unmodified package-owned file from the same build/source as a 64-bit path
+# whose live probe proves the upstream fix, and it is not the legacy patched
+# payload being migrated.
+driver_has_package_sibling_proof() {
+    local driver="$1" arch="$2" patched="$3" i other
+    [ "$arch" = 32 ] || return 1
+    active_driver_fixed || return 1
+    if [ -f "$patched" ] && driver_is_patched "$driver" "$patched"; then
+        return 1
+    fi
+    for ((i = 0; i < ${#ENTRY_DRIVER[@]}; i++)); do
+        [ "${ENTRY_ARCH[$i]}" = 64 ] || continue
+        other="${ENTRY_DRIVER[$i]}"
+        [ "$other" != "$driver" ] || continue
+        if package_sibling_verified "$other" "$driver"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Each installed driver path is classified independently. Upstream-fixed
-# status comes from the recorded fixed-driver hash (any architecture) or, for
-# the 64-bit driver, live active-loader evidence.
+# status comes from the recorded fixed-driver hash (any architecture), live
+# active-loader evidence for the 64-bit driver, or package-sibling evidence
+# for the 32-bit driver.
 driver_is_fixed() {
-    local driver="$1" arch="$2" recorded current
+    local driver="$1" arch="$2" patched="${3:-}" recorded current
     recorded="$(fixed_manifest_lookup "$driver")"
     if [ -n "$recorded" ]; then
         current="$(file_hash "$driver")"
@@ -181,6 +272,9 @@ driver_is_fixed() {
         fi
     fi
     if [ "$arch" = 64 ] && active_driver_fixed; then
+        return 0
+    fi
+    if [ "$arch" = 32 ] && driver_has_package_sibling_proof "$driver" "$arch" "$patched"; then
         return 0
     fi
     return 1
@@ -252,13 +346,16 @@ check() {
         return 0
     fi
 
-    local found=0 status=0 driver patched backup arch
-    while IFS='|' read -r driver patched backup arch; do
-        found=1
+    collect_driver_entries
+    local found="${#ENTRY_DRIVER[@]}" status=0 i driver patched arch
+    for ((i = 0; i < found; i++)); do
+        driver="${ENTRY_DRIVER[$i]}"
+        patched="${ENTRY_PATCHED[$i]}"
+        arch="${ENTRY_ARCH[$i]}"
         if [ ! -f "$driver" ]; then
             report_driver_not_found "$driver"
             status=1
-        elif driver_is_fixed "$driver" "$arch"; then
+        elif driver_is_fixed "$driver" "$arch" "$patched"; then
             echo "Healthy: upstream-fixed RADV is installed at $driver."
         elif [ ! -f "$patched" ]; then
             echo "Bug present: $driver is not patched; missing payload $patched."
@@ -269,9 +366,9 @@ check() {
             echo "Bug present: Rembrandt has an empty SA1, but $driver is not the patched RADV."
             status=1
         fi
-    done < <(driver_entries)
+    done
 
-    [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    [ "$found" -gt 0 ] || fail "No supported distribution RADV driver found"
     return "$status"
 }
 
@@ -288,16 +385,26 @@ fix() {
 
     # Process every driver, then fail if any affected driver was skipped or
     # could not be verified, even if the others were patched successfully.
-    local found=0 status=0 all_fixed=1 driver patched backup arch
+    collect_driver_entries
+    local found="${#ENTRY_DRIVER[@]}" status=0 all_fixed=1 i
+    local driver patched backup arch
     local manifest driver_hash patched_hash backup_hash recorded_hash state
-    while IFS='|' read -r driver patched backup arch; do
-        found=1
+    for ((i = 0; i < found; i++)); do
+        driver="${ENTRY_DRIVER[$i]}"
+        patched="${ENTRY_PATCHED[$i]}"
+        backup="${ENTRY_BACKUP[$i]}"
+        arch="${ENTRY_ARCH[$i]}"
         if [ ! -f "$driver" ]; then
             report_driver_not_found "$driver"
             status=1
             continue
         fi
-        if driver_is_fixed "$driver" "$arch"; then
+        if driver_is_fixed "$driver" "$arch" "$patched"; then
+            if ! refresh_fixed_manifest "$driver"; then
+                echo "Error: could not record verified fixed RADV hash for $driver in $FIXED_MANIFEST" >&2
+                status=1
+                continue
+            fi
             echo "Upstream-fixed RADV is already installed at $driver; leaving it unchanged."
             continue
         fi
@@ -370,9 +477,9 @@ fix() {
         else
             echo "Installed patched RADV at $driver; stock backup: $backup"
         fi
-    done < <(driver_entries)
+    done
 
-    [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    [ "$found" -gt 0 ] || fail "No supported distribution RADV driver found"
     if [ "$status" = 0 ] && [ "$all_fixed" = 1 ]; then
         if [ -e "$PATCHED_DIR" ] || [ -e "$BACKUP_DIR" ] ||
             [ -e "${OVERRIDE_FILES%%:*}" ]; then
@@ -392,21 +499,24 @@ retire_legacy() {
     fi
     read_topology
 
-    local found=0 status=0 driver patched backup arch
-    while IFS='|' read -r driver patched backup arch; do
-        found=1
+    collect_driver_entries
+    local found="${#ENTRY_DRIVER[@]}" status=0 i driver patched arch
+    for ((i = 0; i < found; i++)); do
+        driver="${ENTRY_DRIVER[$i]}"
+        patched="${ENTRY_PATCHED[$i]}"
+        arch="${ENTRY_ARCH[$i]}"
         if [ ! -f "$driver" ]; then
             report_driver_not_found "$driver"
             status=1
-        elif driver_is_fixed "$driver" "$arch"; then
+        elif driver_is_fixed "$driver" "$arch" "$patched"; then
             echo "Verified upstream-fixed RADV at $driver."
         else
             echo "Error: $driver is not verified upstream-fixed; deferring legacy RADV artifact retirement." >&2
             status=1
         fi
-    done < <(driver_entries)
+    done
 
-    [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    [ "$found" -gt 0 ] || fail "No supported distribution RADV driver found"
     [ "$status" = 0 ] || return "$status"
     retire_legacy_artifacts
 }
@@ -425,16 +535,20 @@ restore() {
         MIN_GOOD_CU=0
     fi
 
-    local found=0 status=0 driver patched backup arch
+    collect_driver_entries
+    local found="${#ENTRY_DRIVER[@]}" status=0 i driver patched backup arch
     local manifest driver_hash backup_hash patched_hash recorded_hash matches_patched
-    while IFS='|' read -r driver patched backup arch; do
-        found=1
+    for ((i = 0; i < found; i++)); do
+        driver="${ENTRY_DRIVER[$i]}"
+        patched="${ENTRY_PATCHED[$i]}"
+        backup="${ENTRY_BACKUP[$i]}"
+        arch="${ENTRY_ARCH[$i]}"
         if [ ! -f "$driver" ]; then
             report_driver_not_found "$driver"
             status=1
             continue
         fi
-        if driver_is_fixed "$driver" "$arch"; then
+        if driver_is_fixed "$driver" "$arch" "$patched"; then
             echo "Upstream-fixed RADV is installed at $driver; no rollback needed."
             continue
         fi
@@ -489,9 +603,9 @@ restore() {
             continue
         fi
         echo "Restored stock RADV at $driver from $backup"
-    done < <(driver_entries)
+    done
 
-    [ "$found" = 1 ] || fail "No supported distribution RADV driver found"
+    [ "$found" -gt 0 ] || fail "No supported distribution RADV driver found"
     return "$status"
 }
 

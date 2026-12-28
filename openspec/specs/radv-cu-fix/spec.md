@@ -8,7 +8,7 @@ Defines the externally visible contract of `tm2119-cu-fix check|fix|restore` acr
 
 ### Requirement: check reports every affected driver and fails if any is unpatched
 
-`check` SHALL classify every installed RADV driver path independently and treat a path as upstream-fixed only when verified by dynamic active-loader evidence or a recorded fixed-driver hash from sandbox-verified provisioning. It SHALL exit non-zero when the Rembrandt empty-SA topology is affected and any installed driver is neither verified upstream-fixed nor a matching legacy patched build, or its required legacy payload is missing.
+`check` SHALL classify each installed RADV driver path independently as upstream-fixed only via dynamic active-loader evidence, a recorded fixed-driver hash, or package-sibling evidence (fixed 64-bit live probe plus an unmodified 32-bit driver from the same package build/source). It SHALL exit non-zero on affected systems when any path is neither verified fixed nor matching a legacy payload, or its required payload is missing.
 
 #### Scenario: affected stock driver reported unhealthy
 
@@ -32,12 +32,22 @@ Defines the externally visible contract of `tm2119-cu-fix check|fix|restore` acr
 
 #### Scenario: mixed fixed and unfixed architectures are not all healthy
 
-- **WHEN** the 64-bit driver is verified upstream-fixed while the installed i686 driver is still unfixed and not legacy-patched
+- **WHEN** the 64-bit driver is verified upstream-fixed while the installed i686 driver is still unfixed and not legacy-patched and not verified by package-sibling evidence
 - **THEN** `check` reports the i686 driver unhealthy and exits non-zero rather than treating the system as fixed
+
+#### Scenario: updated same-package 32-bit sibling is healthy
+
+- **WHEN** `check` runs on an affected system where the 64-bit driver passes the live fixed-behavior probe and the installed i686 driver is an unmodified package-owned file from the same package build/source as the 64-bit driver, but the recorded manifest hash is from an earlier package build
+- **THEN** `check` reports the i686 driver healthy and exits zero without requiring a legacy payload or a matching manifest entry
+
+#### Scenario: mismatched or modified 32-bit sibling is unhealthy
+
+- **WHEN** the i686 driver's package build/source differs from the 64-bit driver's, the installed file does not match its package payload, package ownership cannot be verified, or the 64-bit driver is not dynamically proven fixed
+- **THEN** `check` reports the i686 driver unhealthy and exits non-zero
 
 ### Requirement: fix fails when any affected driver is skipped
 
-`fix` SHALL evaluate each installed RADV driver path independently and leave verified upstream-fixed paths untouched with success. It SHALL exit non-zero when the affected topology is present and any installed driver path remains unfixed, unverified, or skipped, and SHALL NOT replace an upstream-fixed driver with a custom payload.
+`fix` SHALL evaluate each installed RADV driver path independently and leave verified upstream-fixed paths untouched with success. It SHALL atomically record or refresh verified hashes in the fixed-driver manifest. It SHALL exit non-zero when any affected path remains unfixed, unverified, or skipped, and SHALL NOT replace an upstream-fixed driver with a custom payload.
 
 #### Scenario: partial fix is a failure
 
@@ -58,6 +68,16 @@ Defines the externally visible contract of `tm2119-cu-fix check|fix|restore` acr
 
 - **WHEN** one installed architecture is upstream-fixed while the other is unfixed or unverified
 - **THEN** `fix` exits non-zero and reports the remaining architecture instead of reporting success
+
+#### Scenario: Mesa package update refreshes hash and succeeds
+
+- **WHEN** `fix` runs after a distribution Mesa package update replaced both installed driver files with a fixed same-package build, the 64-bit probe is fixed, the manifest hash is from the earlier build, and no legacy payload exists
+- **THEN** it verifies both paths, atomically records the current hashes, reports both healthy, and exits zero without modifying the driver files
+
+#### Scenario: manifest refresh failure is reported
+
+- **WHEN** driver verification succeeds but the fixed-driver manifest cannot be written
+- **THEN** `fix` reports the failure and exits non-zero rather than claiming the recorded state was updated
 
 ### Requirement: fix backs up stock before replacing and verifies after
 
@@ -80,7 +100,7 @@ Before replacing a driver, `fix` SHALL save its stock backup and verify the inst
 
 ### Requirement: restore only claims stock when verified by hash
 
-`restore` SHALL leave an upstream-fixed or recorded-hash-verified fixed driver path untouched because it is already stock/fixed. For legacy patched driver paths, `restore` SHALL compare hashes: equal to backup means stock in place; equal to the current or recorded patched payload with a differing backup means rollback; matching neither SHALL be an explicit failure, never a claim of stock. Missing payload plus a driver differing from backup SHALL fail verification.
+`restore` SHALL leave upstream-fixed paths untouched whether verified by dynamic evidence, recorded hash, or package-sibling evidence. For legacy patched paths it SHALL compare hashes: equal to backup means stock; matching current or recorded patched payload with differing backup means rollback; matching neither SHALL fail explicitly, never claim stock. Missing payload with a differing driver SHALL fail verification.
 
 #### Scenario: stock already in place
 
@@ -112,6 +132,11 @@ Before replacing a driver, `fix` SHALL save its stock backup and verify the inst
 - **WHEN** `restore` runs and the installed driver is verified upstream-fixed, even when an old pre-fix backup exists
 - **THEN** it leaves the upstream-fixed driver untouched, reports no rollback needed, and exits zero
 
+#### Scenario: updated package-sibling driver is not rolled back
+
+- **WHEN** `restore` runs after a distribution Mesa update replaced both drivers with a fixed same-package build and the recorded hash is stale
+- **THEN** both paths are treated as verified upstream-fixed, left untouched, and reported as no rollback needed
+
 #### Scenario: mixed architectures are restored independently
 
 - **WHEN** one installed driver path is verified upstream-fixed and another is a legacy patched driver
@@ -128,12 +153,12 @@ When a driver path is explicitly configured but does not exist, `tm2119-cu-fix` 
 
 ### Requirement: service start surfaces fix failure
 
-When the power-profile service runs `tm2119-cu-fix fix` before starting, a non-zero exit from `fix` SHALL prevent silent service startup on an affected system. All installed driver paths verified upstream-fixed SHALL allow startup without a custom payload. The failure reason SHALL be visible in the service journal.
+The power-profile service SHALL run `tm2119-cu-fix fix` before starting the daemon, but a non-zero exit SHALL NOT prevent daemon startup. Verified-fixed paths SHALL start without a custom payload. The RADV failure reason SHALL be visible in the service journal, and `tm2119-cu-fix check` SHALL still report unhealthy paths and exit non-zero.
 
 #### Scenario: missing payload blocks service start loudly
 
 - **WHEN** the service starts on an affected system with an unfixed driver and `fix` exits non-zero because a payload is missing
-- **THEN** service startup fails and the journal shows which payload is missing
+- **THEN** the power-policy daemon starts and the journal shows which payload is missing
 
 #### Scenario: upstream-fixed driver allows service start
 
@@ -143,7 +168,7 @@ When the power-profile service runs `tm2119-cu-fix fix` before starting, a non-z
 #### Scenario: mixed architecture blocks startup loudly
 
 - **WHEN** the service starts with one architecture verified upstream-fixed and another architecture unfixed or unverified
-- **THEN** startup fails and the journal identifies the unhealthy driver path
+- **THEN** the power-policy daemon starts, the journal identifies the unhealthy driver path, and `tm2119-cu-fix check` still exits non-zero
 
 ### Requirement: legacy RADV artifacts retire only after all paths are fixed
 

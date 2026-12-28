@@ -53,15 +53,24 @@ class ServiceUnitTests(unittest.TestCase):
         service = (ROOT / "systemd/tm2119-power-profile.service").read_text()
         install = (ROOT / "install.sh").read_text()
 
-        self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertIn("ExecStartPre=-/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertNotIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
         self.assertIn("ExecStartPre=/usr/local/bin/tm2119-acpi-provision", service)
         self.assertLess(
             service.index("ExecStartPre=/usr/local/bin/tm2119-acpi-provision"),
-            service.index("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix"),
+            service.index("ExecStartPre=-/usr/local/bin/tm2119-cu-fix fix"),
         )
         self.assertIn('"$ROOT/scripts/provision-fixed-radv.sh"', install)
         self.assertIn(
+            'install -m 0644 "$ROOT/scripts/common.sh" /usr/local/lib/tm2119-power/common.sh',
+            install,
+        )
+        self.assertIn(
             'install -m 0755 "$ROOT/scripts/tm2119-cu-fix.sh" /usr/local/bin/tm2119-cu-fix',
+            install,
+        )
+        self.assertIn(
+            "unset VK_ICD_FILENAMES VK_DRIVER_FILES\n/usr/local/bin/tm2119-cu-fix fix\n",
             install,
         )
         self.assertNotIn("build-install-radv-rembrandt.sh", install)

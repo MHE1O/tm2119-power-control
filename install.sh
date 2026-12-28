@@ -50,6 +50,7 @@ install -m 0644 "$ROOT/power/optimizulina.py" /usr/local/lib/tm2119-power/optimi
 install -m 0644 "$ROOT/.build/tm2119-runtime.aml" /usr/local/share/tm2119/tm2119-runtime.aml
 install -m 0755 "$ROOT/scripts/tm2119-power-profile" /usr/local/bin/tm2119-power-profile
 install -m 0755 "$ROOT/scripts/tm2119-acpi-provision.sh" /usr/local/bin/tm2119-acpi-provision
+install -m 0644 "$ROOT/scripts/common.sh" /usr/local/lib/tm2119-power/common.sh
 install -m 0755 "$ROOT/scripts/tm2119-cu-fix.sh" /usr/local/bin/tm2119-cu-fix
 # Provisioning verified every installed RADV driver path as upstream-fixed;
 # retire legacy custom payloads, pre-fix backups, manifests, and overrides.

@@ -186,54 +186,6 @@ driver_is_verified_fixed() {
     return 1
 }
 
-package_owner_rpm() {
-    local path="$1" out name arch
-    out="$(rpm -qf --qf '%{NAME} %{ARCH}\n' "$path" 2>/dev/null | head -n1 || true)"
-    [ -n "$out" ] || return 1
-    read -r name arch <<< "$out"
-    [ -n "$name" ] && [ -n "$arch" ] || return 1
-    case "$name" in *"not owned"*|"(none)") return 1 ;; esac
-    printf '%s|%s|%s\n' "$name" "$arch" "$name"
-}
-
-package_owner_dpkg() {
-    local path="$1" path_arch="$2" out spec name arch
-    out="$(dpkg -S "$path" 2>/dev/null | head -n1 || true)"
-    [ -n "$out" ] || return 1
-    spec="${out%%: *}"
-    [ -n "$spec" ] || return 1
-    case "$spec" in
-        *:*)
-            name="${spec%%:*}"
-            arch="${spec#*:}"
-            ;;
-        *)
-            name="$spec"
-            if [ "$path_arch" = 64 ]; then arch=amd64; else arch=i386; fi
-            spec="$name:$arch"
-            ;;
-    esac
-    [ -n "$name" ] && [ -n "$arch" ] || return 1
-    printf '%s|%s|%s\n' "$name" "$arch" "$spec"
-}
-
-package_owner_pacman() {
-    local path="$1" name
-    name="$(pacman -Qoq "$path" 2>/dev/null | head -n1 || true)"
-    [ -n "$name" ] || return 1
-    printf '%s|%s|%s\n' "$name" "any" "$name"
-}
-
-package_owner() {
-    local manager="$1" path="$2" arch="$3"
-    case "$manager" in
-        dnf) package_owner_rpm "$path" ;;
-        apt) package_owner_dpkg "$path" "$arch" ;;
-        pacman) package_owner_pacman "$path" ;;
-        *) return 1 ;;
-    esac
-}
-
 resolve_rpm_candidate() {
     local old_name="$1" arch="$2" cand name evr repo_arch line out
     local -a names=()

@@ -245,7 +245,8 @@ class CuFixTests(unittest.TestCase):
     def test_service_repairs_updates_and_uninstall_restores_stock(self):
         service = (ROOT / "systemd/tm2119-power-profile.service").read_text()
         uninstall = (ROOT / "uninstall.sh").read_text()
-        self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertIn("ExecStartPre=-/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertNotIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
         self.assertIn("/usr/local/bin/tm2119-cu-fix restore", uninstall)
 
     def test_fix_payload_upgrade_preserves_stock_backup_and_updates_manifest(self):
@@ -341,17 +342,22 @@ class CuFixTests(unittest.TestCase):
 
     def test_service_start_surfaces_missing_payload_failure(self):
         # Spec scenario "missing payload blocks service start loudly": the
-        # unit's ExecStartPre must be strict (no '-' ignore-failure prefix)
-        # and `fix` must exit non-zero naming the missing payload.
+        # installed hook runs with failure ignored so the daemon still starts,
+        # while `fix`/`check` remain strictly non-zero with the journal reason.
         service = (ROOT / "systemd/tm2119-power-profile.service").read_text()
-        self.assertIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
-        self.assertNotIn("ExecStartPre=-", service)
+        self.assertIn("ExecStartPre=-/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertNotIn("ExecStartPre=/usr/local/bin/tm2119-cu-fix fix", service)
+        self.assertIn("ExecStart=/usr/bin/python3 -m tm2119_power daemon", service)
         with tempfile.TemporaryDirectory() as temporary:
             _, patched, _, env = self.fixture(temporary)
             patched.unlink()
-            result = self.run_script("fix", env)
-            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn(str(patched), result.stdout + result.stderr)
+            for command in ("fix", "check"):
+                with self.subTest(command=command):
+                    result = self.run_script(command, env)
+                    combined = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, combined)
+                    self.assertIn(str(patched), combined)
+                    self.assertIn("missing payload", combined)
 
 
     def sha256_file(self, path):
@@ -559,6 +565,441 @@ class CuFixTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(f"Healthy: upstream-fixed RADV is installed at {driver64}", result.stdout)
             self.assertIn(f"Healthy: upstream-fixed RADV is installed at {driver32}", result.stdout)
+
+    def write_executable(self, path, content):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        path.chmod(0o755)
+
+    def add_package_stubs(
+        self,
+        temporary,
+        env,
+        manager,
+        driver64,
+        driver32,
+        *,
+        mismatch=None,
+        modified32=False,
+        modified64=False,
+        missing_metadata=False,
+        missing_owner=False,
+    ):
+        root = Path(temporary)
+        bindir = root / "pkgbin"
+        bindir.mkdir(exist_ok=True)
+        self.addCleanup(shutil.rmtree, bindir, True)
+
+        evr = "27.0.0-6.git.20261222.6be795d.fc44"
+        source = "mesa-vulkan-drivers-git-27.0.0-6.git.20261222.6be795d.fc44.src.rpm"
+        version = "27.0.0-6.git.20261222.6be795d.fc44"
+        source_version = "27.0.0-6.git.20261222.6be795d.fc44"
+        build = "Fri Dec 22 00:00:00 2026"
+        evr32, source32 = evr, source
+        version32, source_version32, build32 = version, source_version, build
+        if mismatch == "version":
+            evr32 = evr + ".different"
+            version32 = version + ".different"
+        elif mismatch == "source":
+            source32 = "mesa-vulkan-drivers-git-27.0.0-5.src.rpm"
+            source_version32 = source_version + ".different"
+            build32 = "Thu Dec 21 00:00:00 2026"
+        stale_digest = hashlib.sha256(b"stale package payload").hexdigest()
+        digest64 = stale_digest if modified64 else self.sha256_file(driver64)
+        digest32 = stale_digest if modified32 else self.sha256_file(driver32)
+
+        if manager == "rpm":
+            identity_block = ""
+            if not missing_metadata:
+                identity_block = (
+                    f'    if [ "$last" = "{driver64}" ]; then\n'
+                    f'        printf \'%s\\t%s\\t%s\\t%s\\n\' '
+                    f'"mesa-vulkan-drivers-git" "x86_64" "{evr}" "{source}"\n'
+                    "        exit 0\n"
+                    "    fi\n"
+                    f'    if [ "$last" = "{driver32}" ]; then\n'
+                    f'        printf \'%s\\t%s\\t%s\\t%s\\n\' '
+                    f'"mesa-vulkan-drivers-git" "i686" "{evr32}" "{source32}"\n'
+                    "        exit 0\n"
+                    "    fi\n"
+                )
+            owner_block = (
+                f'    if [ "$last" = "{driver64}" ]; then\n'
+                '        echo "mesa-vulkan-drivers-git x86_64"\n'
+                "        exit 0\n"
+                "    fi\n"
+                f'    if [ "$last" = "{driver32}" ]; then\n'
+                '        echo "mesa-vulkan-drivers-git i686"\n'
+                "        exit 0\n"
+                "    fi\n"
+                if not missing_owner
+                else ""
+            )
+            self.write_executable(
+                bindir / "rpm",
+                f"""#!/bin/sh
+last=""
+for arg in "$@"; do last="$arg"; done
+case "$*" in
+    *FILEDIGESTS*)
+        if [ "$last" = "mesa-vulkan-drivers-git" ]; then
+            printf '%s\\t%s\\n' "{driver64}" "{digest64}"
+            printf '%s\\t%s\\n' "{driver32}" "{digest32}"
+            exit 0
+        fi
+        exit 1
+        ;;
+    *"%{{EVR}}"*)
+{identity_block}        exit 1
+        ;;
+    *"%{{ARCH}}"*)
+{owner_block}        exit 1
+        ;;
+esac
+exit 1
+""",
+            )
+        elif manager == "dpkg":
+            owner_block = (
+                f'    if [ "$last" = "{driver64}" ]; then\n'
+                f'        echo "mesa-vulkan-drivers:amd64: {driver64}"\n'
+                "        exit 0\n"
+                "    fi\n"
+                f'    if [ "$last" = "{driver32}" ]; then\n'
+                f'        echo "mesa-vulkan-drivers:i386: {driver32}"\n'
+                "        exit 0\n"
+                "    fi\n"
+                if not missing_owner
+                else ""
+            )
+            verify_block = (
+                f'    if [ "$last" = "mesa-vulkan-drivers:amd64" ]; then\n'
+                f'        echo "??5??????   {driver64}"\n'
+                "        exit 1\n"
+                "    fi\n"
+                if modified64
+                else ""
+            ) + (
+                f'    if [ "$last" = "mesa-vulkan-drivers:i386" ]; then\n'
+                f'        echo "??5??????   {driver32}"\n'
+                "        exit 1\n"
+                "    fi\n"
+                if modified32
+                else ""
+            )
+            self.write_executable(
+                bindir / "dpkg",
+                f"""#!/bin/sh
+last=""
+for arg in "$@"; do last="$arg"; done
+case "$1" in
+    -S)
+{owner_block}        exit 1
+        ;;
+    --verify)
+{verify_block}        exit 0
+        ;;
+esac
+exit 1
+""",
+            )
+            query_block = ""
+            if not missing_metadata:
+                query_block = (
+                    f'    if [ "$last" = "mesa-vulkan-drivers:amd64" ]; then\n'
+                    f'        printf \'%s\\t%s\\t%s\\t%s\\n\' '
+                    f'"mesa-vulkan-drivers" "{version}" "mesa" "{source_version}"\n'
+                    "        exit 0\n"
+                    "    fi\n"
+                    f'    if [ "$last" = "mesa-vulkan-drivers:i386" ]; then\n'
+                    f'        printf \'%s\\t%s\\t%s\\t%s\\n\' '
+                    f'"mesa-vulkan-drivers" "{version32}" "mesa" "{source_version32}"\n'
+                    "        exit 0\n"
+                    "    fi\n"
+                )
+            self.write_executable(
+                bindir / "dpkg-query",
+                f"""#!/bin/sh
+last=""
+for arg in "$@"; do last="$arg"; done
+{query_block}exit 1
+""",
+            )
+        elif manager == "pacman":
+            owner_block = (
+                f'    if [ "$last" = "{driver64}" ]; then\n'
+                "        echo vulkan-radeon\n"
+                "        exit 0\n"
+                "    fi\n"
+                f'    if [ "$last" = "{driver32}" ]; then\n'
+                "        echo lib32-vulkan-radeon\n"
+                "        exit 0\n"
+                "    fi\n"
+                if not missing_owner
+                else ""
+            )
+            info_block = ""
+            if not missing_metadata:
+                info_block = (
+                    '    if [ "$last" = "vulkan-radeon" ]; then\n'
+                    "        printf 'Name            : vulkan-radeon\\n"
+                    f"Version         : {version}\\n"
+                    f"Build Date      : {build}\\n'\n"
+                    "        exit 0\n"
+                    "    fi\n"
+                    '    if [ "$last" = "lib32-vulkan-radeon" ]; then\n'
+                    "        printf 'Name            : lib32-vulkan-radeon\\n"
+                    f"Version         : {version32}\\n"
+                    f"Build Date      : {build32}\\n'\n"
+                    "        exit 0\n"
+                    "    fi\n"
+                )
+            check64 = (
+                f'        echo "warning: vulkan-radeon: {driver64} (SHA256 mismatch)" >&2\n'
+                "        exit 1\n"
+                if modified64
+                else '        echo "vulkan-radeon: 2 total files, 0 altered files"\n'
+                "        exit 0\n"
+            )
+            check32 = (
+                f'        echo "warning: lib32-vulkan-radeon: {driver32} (SHA256 mismatch)" >&2\n'
+                "        exit 1\n"
+                if modified32
+                else '        echo "lib32-vulkan-radeon: 2 total files, 0 altered files"\n'
+                "        exit 0\n"
+            )
+            self.write_executable(
+                bindir / "pacman",
+                f"""#!/bin/sh
+sub="$1"
+last=""
+for arg in "$@"; do last="$arg"; done
+case "$sub" in
+    -Qoq)
+{owner_block}        exit 1
+        ;;
+    -Qi)
+{info_block}        exit 1
+        ;;
+    -Qkk)
+        if [ "$last" = "vulkan-radeon" ]; then
+{check64}        fi
+        if [ "$last" = "lib32-vulkan-radeon" ]; then
+{check32}        fi
+        exit 1
+        ;;
+esac
+exit 1
+""",
+            )
+        else:
+            raise AssertionError(manager)
+        env["PATH"] = f"{bindir}:{env.get('PATH', os.environ.get('PATH', ''))}"
+        return env
+
+    def sibling_incident_fixture(self, temporary, manager, **options):
+        driver64, driver32, patched64, patched32, env, _ = self.multi_fixed_fixture(
+            temporary
+        )
+        patched64.unlink()
+        patched32.unlink()
+        old64 = hashlib.sha256(b"old 64-bit build").hexdigest()
+        old32 = hashlib.sha256(b"old 32-bit build").hexdigest()
+        manifest = self.write_fixed_manifest(
+            env, {str(driver64): old64, str(driver32): old32}
+        )
+        self.add_package_stubs(
+            temporary, env, manager, driver64, driver32, **options
+        )
+        return driver64, driver32, manifest, old64, old32, env
+
+    def test_mesa_update_same_package_siblings_refresh_manifest(self):
+        for manager in ("rpm", "dpkg", "pacman"):
+            with self.subTest(manager=manager):
+                with tempfile.TemporaryDirectory() as temporary:
+                    (
+                        driver64,
+                        driver32,
+                        manifest,
+                        _,
+                        _,
+                        env,
+                    ) = self.sibling_incident_fixture(temporary, manager)
+                    before64 = driver64.read_bytes()
+                    before32 = driver32.read_bytes()
+                    stale_manifest = manifest.read_text()
+
+                    check = self.run_script("check", env)
+                    combined = check.stdout + check.stderr
+                    self.assertEqual(check.returncode, 0, combined)
+                    self.assertIn(
+                        f"Healthy: upstream-fixed RADV is installed at {driver64}",
+                        check.stdout,
+                    )
+                    self.assertIn(
+                        f"Healthy: upstream-fixed RADV is installed at {driver32}",
+                        check.stdout,
+                    )
+                    self.assertEqual(manifest.read_text(), stale_manifest)
+                    self.assertEqual(driver64.read_bytes(), before64)
+                    self.assertEqual(driver32.read_bytes(), before32)
+
+                    fixed = self.run_script("fix", env)
+                    combined = fixed.stdout + fixed.stderr
+                    self.assertEqual(fixed.returncode, 0, combined)
+                    self.assertEqual(
+                        self.manifest_entries_for(manifest),
+                        {
+                            str(driver64): self.sha256_file(driver64),
+                            str(driver32): self.sha256_file(driver32),
+                        },
+                    )
+                    self.assertEqual(driver64.read_bytes(), before64)
+                    self.assertEqual(driver32.read_bytes(), before32)
+
+                    mtime = manifest.stat().st_mtime_ns
+                    contents = manifest.read_text()
+                    second = self.run_script("fix", env)
+                    self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+                    self.assertEqual(manifest.stat().st_mtime_ns, mtime)
+                    self.assertEqual(manifest.read_text(), contents)
+
+    def manifest_entries_for(self, manifest):
+        entries = {}
+        for line in manifest.read_text().splitlines():
+            if not line:
+                continue
+            path, digest = line.split("\t", 1)
+            entries[path] = digest
+        return entries
+
+    def test_package_sibling_mismatch_and_modified_files_are_rejected(self):
+        cases = (
+            ("rpm", {"mismatch": "version"}),
+            ("rpm", {"mismatch": "source"}),
+            ("rpm", {"modified32": True}),
+            ("rpm", {"modified64": True}),
+            ("dpkg", {"mismatch": "version"}),
+            ("dpkg", {"mismatch": "source"}),
+            ("dpkg", {"modified32": True}),
+            ("pacman", {"mismatch": "version"}),
+            ("pacman", {"mismatch": "source"}),
+            ("pacman", {"modified32": True}),
+        )
+        for manager, options in cases:
+            with self.subTest(manager=manager, **options):
+                with tempfile.TemporaryDirectory() as temporary:
+                    (
+                        driver64,
+                        driver32,
+                        manifest,
+                        _,
+                        _,
+                        env,
+                    ) = self.sibling_incident_fixture(temporary, manager, **options)
+                    before64 = driver64.read_bytes()
+                    before32 = driver32.read_bytes()
+                    stale_manifest = manifest.read_text()
+
+                    check = self.run_script("check", env)
+                    combined = check.stdout + check.stderr
+                    self.assertEqual(check.returncode, 1, combined)
+                    self.assertIn(str(driver32), combined)
+                    self.assertNotIn(
+                        f"Healthy: upstream-fixed RADV is installed at {driver32}",
+                        check.stdout,
+                    )
+                    self.assertEqual(manifest.read_text(), stale_manifest)
+
+                    fixed = self.run_script("fix", env)
+                    fixed_combined = fixed.stdout + fixed.stderr
+                    self.assertEqual(fixed.returncode, 1, fixed_combined)
+                    self.assertEqual(driver64.read_bytes(), before64)
+                    self.assertEqual(driver32.read_bytes(), before32)
+
+    def test_package_sibling_requires_package_metadata(self):
+        for manager in ("rpm", "dpkg", "pacman"):
+            for option in ("missing_metadata", "missing_owner"):
+                with self.subTest(manager=manager, option=option):
+                    with tempfile.TemporaryDirectory() as temporary:
+                        (
+                            driver64,
+                            driver32,
+                            manifest,
+                            _,
+                            _,
+                            env,
+                        ) = self.sibling_incident_fixture(
+                            temporary, manager, **{option: True}
+                        )
+                        stale_manifest = manifest.read_text()
+                        check = self.run_script("check", env)
+                        combined = check.stdout + check.stderr
+                        self.assertEqual(check.returncode, 1, combined)
+                        self.assertIn(str(driver32), combined)
+                        self.assertEqual(manifest.read_text(), stale_manifest)
+
+    def test_package_sibling_manifest_write_failure_is_nonzero(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            driver64, driver32, patched64, patched32, env, _ = self.multi_fixed_fixture(
+                temporary
+            )
+            patched64.unlink()
+            patched32.unlink()
+            blocker = root / "blocked-state"
+            blocker.write_text("not a directory\n")
+            env["TM2119_RADV_FIXED_MANIFEST"] = str(blocker / "fixed-radv.manifest")
+            self.add_package_stubs(temporary, env, "rpm", driver64, driver32)
+            before64 = driver64.read_bytes()
+            before32 = driver32.read_bytes()
+
+            check = self.run_script("check", env)
+            self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+            fixed = self.run_script("fix", env)
+            combined = fixed.stdout + fixed.stderr
+            self.assertEqual(fixed.returncode, 1, combined)
+            self.assertIn("could not record verified fixed RADV hash", combined)
+            self.assertEqual(driver64.read_bytes(), before64)
+            self.assertEqual(driver32.read_bytes(), before32)
+
+    def test_restore_leaves_updated_package_sibling_drivers_untouched(self):
+        for manager in ("rpm", "dpkg", "pacman"):
+            with self.subTest(manager=manager):
+                with tempfile.TemporaryDirectory() as temporary:
+                    (
+                        driver64,
+                        driver32,
+                        manifest,
+                        _,
+                        _,
+                        env,
+                    ) = self.sibling_incident_fixture(temporary, manager)
+                    backup_dir = Path(env["TM2119_RADV_BACKUP_DIR"])
+                    backup_dir.mkdir(parents=True, exist_ok=True)
+                    (backup_dir / "libvulkan_radeon.so.stock").write_text("old 64 stock\n")
+                    (backup_dir / "libvulkan_radeon.so.stock.i686").write_text(
+                        "old 32 stock\n"
+                    )
+                    before64 = driver64.read_bytes()
+                    before32 = driver32.read_bytes()
+                    stale_manifest = manifest.read_text()
+
+                    result = self.run_script("restore", env)
+                    combined = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, combined)
+                    self.assertIn(
+                        f"Upstream-fixed RADV is installed at {driver64}; no rollback needed.",
+                        result.stdout,
+                    )
+                    self.assertIn(
+                        f"Upstream-fixed RADV is installed at {driver32}; no rollback needed.",
+                        result.stdout,
+                    )
+                    self.assertEqual(driver64.read_bytes(), before64)
+                    self.assertEqual(driver32.read_bytes(), before32)
+                    self.assertEqual(manifest.read_text(), stale_manifest)
 
 
 if __name__ == "__main__":

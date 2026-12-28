@@ -18,6 +18,206 @@ detect_package_manager() {
     fi
 }
 
+# Package ownership, build identity, and installed-payload integrity helpers.
+# They only read local package-manager metadata and never modify package or
+# driver state. All helpers fail closed when metadata is incomplete.
+package_owner_rpm() {
+    local path="$1" out name arch
+    out="$(rpm -qf --qf '%{NAME} %{ARCH}\n' "$path" 2>/dev/null | head -n1 || true)"
+    [ -n "$out" ] || return 1
+    read -r name arch <<< "$out"
+    [ -n "$name" ] && [ -n "$arch" ] || return 1
+    case "$name" in *"not owned"*|"(none)") return 1 ;; esac
+    printf '%s|%s|%s\n' "$name" "$arch" "$name"
+}
+
+package_owner_dpkg() {
+    local path="$1" path_arch="$2" out spec name arch
+    out="$(dpkg -S "$path" 2>/dev/null | head -n1 || true)"
+    [ -n "$out" ] || return 1
+    spec="${out%%: *}"
+    [ -n "$spec" ] || return 1
+    case "$spec" in
+        *:*)
+            name="${spec%%:*}"
+            arch="${spec#*:}"
+            ;;
+        *)
+            name="$spec"
+            if [ "$path_arch" = 64 ]; then arch=amd64; else arch=i386; fi
+            spec="$name:$arch"
+            ;;
+    esac
+    [ -n "$name" ] && [ -n "$arch" ] || return 1
+    printf '%s|%s|%s\n' "$name" "$arch" "$spec"
+}
+
+package_owner_pacman() {
+    local path="$1" name
+    name="$(pacman -Qoq "$path" 2>/dev/null | head -n1 || true)"
+    [ -n "$name" ] || return 1
+    printf '%s|%s|%s\n' "$name" "any" "$name"
+}
+
+package_owner() {
+    local manager="$1" path="$2" arch="$3"
+    case "$manager" in
+        dnf) package_owner_rpm "$path" ;;
+        apt) package_owner_dpkg "$path" "$arch" ;;
+        pacman) package_owner_pacman "$path" ;;
+        *) return 1 ;;
+    esac
+}
+
+package_managers_available() {
+    if command -v pacman >/dev/null 2>&1; then
+        echo pacman
+    fi
+    if command -v rpm >/dev/null 2>&1; then
+        echo dnf
+    fi
+    if command -v dpkg >/dev/null 2>&1; then
+        echo apt
+    fi
+}
+
+# Build/source identity for the package owning a driver path. RPM uses
+# name+EVR+SOURCERPM, Debian uses source package+source version+binary
+# version, and pacman uses the paired package's version+build date. Output is
+# a comparable key per manager; empty output means unverifiable.
+package_build_identity_spec() {
+    local manager="$1" path="$2" spec="$3"
+    case "$manager" in
+        dnf)
+            local out count name arch evr source
+            out="$(rpm -qf --qf '%{NAME}\t%{ARCH}\t%{EVR}\t%{SOURCERPM}\n' "$path" 2>/dev/null || true)"
+            count="$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
+            [ "$count" = 1 ] || return 1
+            IFS=$'\t' read -r name arch evr source <<< "$out"
+            case "$name:$arch:$evr:$source" in
+                *"(none)"*|*"not owned"*) return 1 ;;
+            esac
+            [ -n "$name" ] && [ -n "$arch" ] && [ -n "$evr" ] && [ -n "$source" ] || return 1
+            printf '%s|%s|%s\n' "$name" "$evr" "$source"
+            ;;
+        apt)
+            local out pkg version source_pkg source_version
+            out="$(dpkg-query -W -f='${Package}\t${Version}\t${source:Package}\t${source:Version}\n' "$spec" 2>/dev/null || true)"
+            out="$(printf '%s\n' "$out" | sed '/^[[:space:]]*$/d')"
+            [ -n "$out" ] || return 1
+            [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 1 ] || return 1
+            IFS=$'\t' read -r pkg version source_pkg source_version <<< "$out"
+            [ -n "$pkg" ] && [ -n "$version" ] && [ -n "$source_pkg" ] && [ -n "$source_version" ] || return 1
+            printf '%s|%s|%s\n' "$source_pkg" "$source_version" "$version"
+            ;;
+        pacman)
+            local info version build value line
+            info="$(pacman -Qi "$spec" 2>/dev/null || true)"
+            [ -n "$info" ] || return 1
+            while IFS= read -r line; do
+                case "$line" in
+                    Version[[:space:]]*:*)
+                        value="${line#*:}"
+                        value="${value#"${value%%[![:space:]]*}"}"
+                        version="${value%"${value##*[![:space:]]}"}"
+                        ;;
+                    "Build Date"*:*)
+                        value="${line#*:}"
+                        value="${value#"${value%%[![:space:]]*}"}"
+                        build="${value%"${value##*[![:space:]]}"}"
+                        ;;
+                esac
+            done <<< "$info"
+            [ -n "${version:-}" ] && [ -n "${build:-}" ] || return 1
+            printf '%s|%s\n' "$version" "$build"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# Verify that an installed path matches the payload digest recorded by the
+# owning package. Returns non-zero when metadata is missing or the file was
+# modified.
+package_file_matches_payload() {
+    local manager="$1" spec="$2" target="$3"
+    case "$manager" in
+        dnf)
+            local meta fname digest expected actual
+            meta="$(rpm -q --qf '[%{FILENAMES}\t%{FILEDIGESTS}\n]' "$spec" 2>/dev/null || true)"
+            [ -n "$meta" ] || return 1
+            expected=""
+            while IFS=$'\t' read -r fname digest; do
+                if [ "$fname" = "$target" ]; then
+                    expected="$digest"
+                    break
+                fi
+            done <<< "$meta"
+            [ -n "$expected" ] || return 1
+            case "$expected" in
+                *[!0-9a-fA-F]*) return 1 ;;
+            esac
+            if [ "${#expected}" = 64 ]; then
+                actual="$(sha256sum "$target" 2>/dev/null | cut -d' ' -f1 || true)"
+            elif [ "${#expected}" = 32 ]; then
+                actual="$(md5sum "$target" 2>/dev/null | cut -d' ' -f1 || true)"
+            else
+                return 1
+            fi
+            [ -n "$actual" ] && [ "$actual" = "$expected" ]
+            ;;
+        apt)
+            local out line rc
+            out="$(dpkg --verify "$spec" 2>/dev/null)" && rc=0 || rc=$?
+            if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+                return 1
+            fi
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                case "$line" in
+                    *"$target") return 1 ;;
+                esac
+            done <<< "$out"
+            return 0
+            ;;
+        pacman)
+            local out rc line
+            out="$(pacman -Qkk "$spec" 2>&1)" && rc=0 || rc=$?
+            [ "$rc" -eq 0 ] || return 1
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                case "$line" in
+                    *"$target"*) return 1 ;;
+                esac
+            done <<< "$out"
+            return 0
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# Prove that two installed driver paths are unmodified package files from the
+# same package build/source. Returns non-zero unless a package manager proves
+# ownership, matching build identity, and payload integrity for both paths.
+package_sibling_verified() {
+    local path64="$1" path32="$2" manager
+    local entry64 entry32 spec64 spec32 id64 id32
+    while IFS= read -r manager; do
+        [ -n "$manager" ] || continue
+        entry64="$(package_owner "$manager" "$path64" 64)" || continue
+        entry32="$(package_owner "$manager" "$path32" 32)" || continue
+        IFS='|' read -r _ _ spec64 <<< "$entry64"
+        IFS='|' read -r _ _ spec32 <<< "$entry32"
+        [ -n "$spec64" ] && [ -n "$spec32" ] || continue
+        id64="$(package_build_identity_spec "$manager" "$path64" "$spec64")" || continue
+        id32="$(package_build_identity_spec "$manager" "$path32" "$spec32")" || continue
+        [ -n "$id64" ] && [ "$id64" = "$id32" ] || continue
+        package_file_matches_payload "$manager" "$spec64" "$path64" || continue
+        package_file_matches_payload "$manager" "$spec32" "$path32" || continue
+        return 0
+    done < <(package_managers_available)
+    return 1
+}
+
 install_runtime_dependencies() {
     local manager="$1"
     local kernel headers meta arch flavour candidate

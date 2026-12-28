@@ -38,18 +38,29 @@ compiles `/usr/src/tm2119_acpi_call-1.2.2/` directly against
 
 ## RADV driver provisioning
 
-`tm2119-cu-fix check` reports per-path health; `tm2119-cu-fix fix` fails loudly if an
-installed path is unfixed/unverified or its legacy payload is missing;
-`tm2119-cu-fix restore` only rolls back hash-verified legacy drivers; and
-`tm2119-cu-fix retire-legacy` removes legacy artifacts only after every installed
-path is verified upstream-fixed.
+`tm2119-cu-fix check` reports per-path health; `tm2119-cu-fix fix` refreshes
+verified fixed-driver hashes in `/var/lib/tm2119-power/fixed-radv.manifest` and
+fails loudly if an installed path is unfixed/unverified, its legacy payload is
+missing, or the manifest cannot be written; `tm2119-cu-fix restore` is read-only and
+only rolls back hash-verified legacy drivers; and `tm2119-cu-fix retire-legacy`
+removes legacy artifacts only after every installed path is verified upstream-fixed.
 
-- **Unfixed or unknown driver after a Mesa update:** re-run `./install.sh`. The
+- **Mesa update replaced both drivers:** service start runs the non-fatal
+  `tm2119-cu-fix fix` hook and self-heals the recorded hashes without rerunning
+  `./install.sh` when the 64-bit live probe passes and the 32-bit driver is an
+  unmodified package-owned file from the same package build/source (RPM
+  name+EVR+`SOURCERPM` and file digests, Debian source/binary identity with
+  `dpkg --verify`, or pacman version/build date with `pacman -Qkk`). Missing,
+  mismatched, or modified package metadata fails closed.
+- **Unfixed or unverifiable driver after a Mesa update:** re-run `./install.sh`. The
   installer sandbox-verifies fixed distribution candidates for every installed
   architecture and fails with guidance when none is available; it does not build
   Mesa from source.
-- **Service refuses to start with an unfixed driver:** check the journal for the
-  unhealthy path reported by `tm2119-cu-fix fix`, then re-run `./install.sh`.
+- **Service starts but the journal reports a RADV failure:** the power-policy daemon
+  is intentionally not blocked by RADV verification failure. Check the journal for
+  the unhealthy path or missing payload reported by `tm2119-cu-fix fix`, confirm with
+  `tm2119-cu-fix check` (still exits non-zero), then re-run `./install.sh` or fix the
+  package metadata/payload.
 - **Legacy payload or backup cleanup failed:** the recovery state is preserved for
   retry; fix the filesystem/permission problem and re-run `./install.sh` or
   `tm2119-cu-fix retire-legacy`. Details are in

@@ -42,14 +42,14 @@ and overrides are in [`testing.md`](testing.md).
 | `patches/power-profiles-daemon-tm2119.patch` | TM2119 PPD restrictions and `SetActionEnabled` support | Applied to the pinned PPD source under `.build/power-profiles-daemon`; built binary goes to `/usr/local/libexec/power-profiles-daemon-tm2119` |
 | `power/tm2119_power/` | Daemon, policy engine, adapters, CLI, migration, state, status, side effects | `/usr/local/lib/tm2119-power/tm2119_power/`; entry points `/usr/local/bin/tm2119-power-profile` and the service unit |
 | `power/optimizulina.py` | Canonical shared Optimizulina game detector, PID/UID helpers, shared detection settings/reload | `/usr/local/lib/tm2119-power/optimizulina.py` for power; self-contained copy `/usr/local/lib/dmem-priority/optimizulina.py` for dmem |
-| `scripts/common.sh` | Shared distro, desktop-user, DKMS, and `acpi_call` provider helpers (sourced); runtime dependencies include `glib2` (pacman/dnf) or `libglib2.0-bin` (apt) for `glib-compile-schemas` | Not installed |
+| `scripts/common.sh` | Shared distro, desktop-user, package ownership/build-identity/integrity, DKMS, and `acpi_call` provider helpers (sourced); runtime dependencies include `glib2` (pacman/dnf) or `libglib2.0-bin` (apt) for `glib-compile-schemas` | `/usr/local/lib/tm2119-power/common.sh` for the installed `tm2119-cu-fix` helper |
 | `scripts/build-install-power-profiles-daemon.sh` | Clones/builds pinned PPD and installs the patched binary | Not installed; produces `/usr/local/libexec/power-profiles-daemon-tm2119` |
 | `scripts/provision-fixed-radv.sh` | Detects, sandbox-verifies, provisions fixed distribution RADV packages, and records per-path hashes | Not installed; run from the repo by `install.sh` |
-| `scripts/tm2119-cu-fix.sh` | Per-path `check`/`fix`/`restore`/`retire-legacy` helper | `/usr/local/bin/tm2119-cu-fix` |
+| `scripts/tm2119-cu-fix.sh` | Per-path `check`/`fix`/`restore`/`retire-legacy` helper with package-sibling verification and atomic manifest refresh | `/usr/local/bin/tm2119-cu-fix` (sources installed `common.sh`) |
 | `scripts/tm2119-acpi-provision.sh` | Scoped service-start `acpi_call` recovery helper | `/usr/local/bin/tm2119-acpi-provision` |
 | `scripts/tm2119-power-profile` | CLI wrapper setting `PYTHONPATH`/`TM2119_AML` and invoking `python3 -m tm2119_power` | `/usr/local/bin/tm2119-power-profile` |
 | `scripts/install-power-osd.sh` | Stages the extension in a temporary sibling, compiles its GSettings schema, swaps on success while preserving the previous extension on failure, enables it, and probes `GetFocusedWindowState`/`GetUiVersion` for logout/login warnings | Not installed; run from the repo during install (failure is non-fatal in `install.sh`) |
-| `systemd/tm2119-power-profile.service` | Root policy service unit with `ExecStartPre` ACPI/RADV helpers | `/etc/systemd/system/tm2119-power-profile.service` |
+| `systemd/tm2119-power-profile.service` | Root policy service unit with strict ACPI and non-fatal (`-`) RADV `ExecStartPre` helpers | `/etc/systemd/system/tm2119-power-profile.service` |
 | `systemd/power-profiles-daemon.tm2119.conf` | PPD service drop-in | `/etc/systemd/system/power-profiles-daemon.service.d/90-tm2119-boost.conf` |
 | `systemd/org.tm2119.PowerPolicy.conf` | System D-Bus policy for `org.tm2119.PowerPolicy` | `/etc/dbus-1/system.d/org.tm2119.PowerPolicy.conf` |
 | `systemd/org.tm2119.power-policy.policy` | Polkit action `org.tm2119.power-policy.modify` | `/usr/share/polkit-1/actions/org.tm2119.power-policy.policy` |

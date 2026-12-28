@@ -69,9 +69,12 @@ The installer:
    automatic provisioning is the single path.
 7. Installs `/usr/local/bin/tm2119-acpi-provision` and enables the root policy
    service, `/usr/local/bin/tm2119-power-profile`, its Python modules including the
-   shared `/usr/local/lib/tm2119-power/optimizulina.py` detector copy, and service
-   pre-start hooks that recover `acpi_call` and verify every installed RADV driver
-   path before startup.
+   shared `/usr/local/lib/tm2119-power/optimizulina.py` detector copy, the shared
+   `/usr/local/lib/tm2119-power/common.sh` helpers, and service pre-start hooks that
+   recover `acpi_call` and run RADV verification. The service's RADV hook is
+   non-fatal: failures are written to the journal without blocking the daemon, while
+   `tm2119-cu-fix check`/`fix` and the installer's direct verification still exit
+   non-zero.
 8. Installs the system D-Bus policy (`/etc/dbus-1/system.d/org.tm2119.PowerPolicy.conf`),
    polkit action (`org.tm2119.power-policy.modify`), and a polkit rule scoped to the
    installer's desktop user (`/etc/polkit-1/rules.d/50-tm2119-power-policy.rules`),
@@ -119,14 +122,23 @@ direct compile from `/usr/src/tm2119_acpi_call-1.2.2/` against
 runs `dkms install`/unscoped autoinstall, or regenerates initramfs; if matching
 headers are missing it exits non-zero with an actionable journal message.
 
-After a distribution Mesa update, re-run `./install.sh`: if the new driver is
-already upstream-fixed it is left unchanged; if a repository provides a fixed RADV
-package it is sandbox-verified and installed for every installed architecture; if
-no fixed candidate exists the installer fails with guidance instead of building
-Mesa from source. The provisioning helper is `scripts/provision-fixed-radv.sh`;
-`tm2119-cu-fix check` reports per-path health, `tm2119-cu-fix fix` leaves verified
-fixed drivers untouched and fails loudly if an installed path is unfixed/unverified
-or its legacy payload is missing, `tm2119-cu-fix restore` leaves fixed drivers
+After a distribution Mesa update, `tm2119-power-profile.service` starts normally even
+if RADV verification fails, and its non-fatal `tm2119-cu-fix fix` pre-start hook
+records any failure in the journal. When the updated 64-bit driver passes the live
+`min_good_cu_per_sa` probe and the updated 32-bit driver is an unmodified
+package-owned file from the same package build/source as the 64-bit driver,
+`tm2119-cu-fix fix` verifies both paths, atomically refreshes
+`/var/lib/tm2119-power/fixed-radv.manifest`, and exits zero without rerunning
+`./install.sh` or modifying the drivers. If package identity/version alignment or
+file integrity cannot be proven, or either driver is still unfixed, re-run
+`./install.sh`: a repository-provided fixed RADV package is sandbox-verified and
+installed for every installed architecture, and the installer fails with guidance
+if no fixed candidate exists instead of building Mesa from source. The provisioning
+helper is `scripts/provision-fixed-radv.sh`; `tm2119-cu-fix check` reports per-path
+health (including package-sibling evidence only when verified), `tm2119-cu-fix fix`
+leaves verified fixed drivers untouched, refreshes their manifest hashes, and fails
+loudly if an installed path is unfixed/unverified, its legacy payload is missing, or
+the manifest cannot be written, `tm2119-cu-fix restore` leaves fixed drivers
 untouched while allowing hash-verified legacy rollback, and
 `tm2119-cu-fix retire-legacy` retires legacy artifacts only after every installed
 path is verified fixed. The test-only overrides
@@ -187,9 +199,14 @@ never runs a package manager from boot.
   and disables conflicting automation without overwriting originals, keeps or reuses
   the managed `acpi_call` provider, and tolerates already-absent legacy modules.
   For RADV, a re-provisioned fixed driver is verified per installed architecture
-  path and its hash recorded in `/var/lib/tm2119-power/fixed-radv.manifest`; a future
-  driver hash that is neither recorded fixed nor dynamically proven fixed is treated
-  as unverified and fails loudly rather than being silently overwritten. Legacy
+  path and its hash recorded in `/var/lib/tm2119-power/fixed-radv.manifest`. A Mesa
+  update that replaces both drivers with unmodified same-package files from a fixed
+  build is accepted by package-sibling evidence after the 64-bit live probe passes,
+  and service start refreshes the manifest automatically; a future driver hash that
+  is neither recorded fixed, dynamically proven fixed, nor package-sibling verified
+  is treated as unverified and fails loudly rather than being silently overwritten.
+  RADV failures do not block the power-policy daemon at service start and remain
+  visible in the journal and in `tm2119-cu-fix check`. Legacy
   payload/backup/manifest/override artifacts are retired only after every installed
   path is verified upstream-fixed; if any path remains unfixed or cleanup fails, the
   recovery state is preserved for retry.
